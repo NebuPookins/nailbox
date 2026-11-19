@@ -423,3 +423,49 @@ test('clicking the Undo of an archived bundle replaces that announcement\'s acti
 	assert.equal(latestOnOriginal.action, null);
 	assert.equal(handleCount, 1);
 });
+
+test('"No reply needed" removes the row only for a thread outside the inbox, and Undo turns tracking back on', async () => {
+	const removals = createRemovalTracker();
+	const { events, messengerGetter } = createMessengerGetter();
+	const calls = [];
+	const appApi = {
+		async markNoReplyNeeded(threadId) { calls.push(['mark', threadId]); return { ok: true, value: null }; },
+		async unmarkNoReplyNeeded(threadId) { calls.push(['unmark', threadId]); return { ok: true, value: null }; },
+	};
+	const controller = createThreadActionController({ appApi, messengerGetter, ...removals.hooks });
+
+	await controller.markNoReplyNeeded({ threadId: 'inbox1', inInbox: true });
+	await controller.markNoReplyNeeded({ threadId: 'sent1', inInbox: false });
+	assert.deepEqual(removals.confirmed, [{ kind: 'thread', threadId: 'sent1' }]);
+
+	const undo = events.findLast((event) => event.action).action;
+	await undo.onClick();
+	assert.deepEqual(calls, [['mark', 'inbox1'], ['mark', 'sent1'], ['unmark', 'sent1']]);
+	assert.equal(events.at(-1).type, 'success');
+});
+
+test('"Not a real reply" Undo makes the same messages count again', async () => {
+	const { events, messengerGetter } = createMessengerGetter();
+	const undone = [];
+	const appApi = {
+		async markNotARealReply() { return { ok: true, value: { messageIds: ['r1', 'r2'] } }; },
+		async unmarkNotARealReply(threadId, messageIds) { undone.push([threadId, messageIds]); return { ok: true, value: null }; },
+	};
+	const controller = createThreadActionController({ appApi, messengerGetter });
+
+	await controller.markNotARealReply('abc123');
+	await events.findLast((event) => event.action).action.onClick();
+
+	assert.deepEqual(undone, [['abc123', ['r1', 'r2']]]);
+});
+
+test('a failed "No reply needed" is reported on its own announcement', async () => {
+	const { events, messengerGetter } = createMessengerGetter();
+	const appApi = { async markNoReplyNeeded() { return { ok: false, error: new Error('This thread is not awaiting a reply.') }; } };
+	const controller = createThreadActionController({ appApi, messengerGetter });
+
+	const result = await controller.markNoReplyNeeded({ threadId: 'abc123', inInbox: true });
+
+	assert.equal(result.ok, false);
+	assert.deepEqual(stripActions(events).at(-1), { type: 'error', message: 'This thread is not awaiting a reply.' });
+});

@@ -63,6 +63,8 @@ function createController(overrides = {}) {
 					wordcount: 123,
 				},
 			],
+			inInbox: false,
+			replyMessageIds: ['msg-1'],
 		}})),
 		messengerGetter,
 		threadActionController: overrides.threadActionController || {
@@ -98,6 +100,9 @@ test('openThread renders deleted-message notice and non-deleted messages', async
 		},
 		clearThreads() {
 			rendered.push(['clear']);
+		},
+		setFollowUp(followUp) {
+			rendered.push(['followUp', followUp]);
 		},
 		getCurrentThreadId() {
 			return currentThreadId;
@@ -144,6 +149,7 @@ test('openThread renders deleted-message notice and non-deleted messages', async
 		['showModal'],
 		['hideLoading'],
 		['clear'],
+		['followUp', { inInbox: false, replyMessageIds: ['msg-1'] }],
 		['deleted', { num: 1, threadId: 'thread-1' }],
 		['message', {
 			deleted: false,
@@ -308,6 +314,7 @@ test('handleKeydown deletes the current thread on Delete when reply is not focus
 			return false;
 		},
 		threadId: 'thread-1',
+		inInbox: true,
 	});
 
 	assert.deepEqual(calls, [
@@ -316,12 +323,40 @@ test('handleKeydown deletes the current thread on Delete when reply is not focus
 	]);
 });
 
+test('handleKeydown ignores Delete on a thread outside the inbox', async () => {
+	// Delete's Undo would put the thread in the inbox, where it never was.
+	const calls = [];
+	const { controller } = createController({
+		threadActionController: {
+			async deleteThread(threadId) {
+				calls.push(['delete', threadId]);
+				return { ok: true };
+			},
+		},
+	});
+
+	await controller.handleKeydown({
+		event: { key: 'Delete' },
+		hideModal() {
+			calls.push(['hideModal']);
+		},
+		isReplyFocused() {
+			return false;
+		},
+		threadId: 'thread-1',
+		inInbox: false,
+	});
+
+	assert.deepEqual(calls, []);
+});
+
 function openOptions(overrides = {}) {
 	let currentThreadId = null;
 	return {
 		appendDeletedMessages() {},
 		appendMessage() {},
 		clearThreads() {},
+		setFollowUp() {},
 		getCurrentThreadId() { return currentThreadId; },
 		hideLoading() {},
 		setReceivers() {},

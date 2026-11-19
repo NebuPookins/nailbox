@@ -2,6 +2,7 @@ import assert from 'assert';
 
 import {decode} from 'html-entities';
 
+import {followUpFactsOf} from './follow_up.js';
 import type {ThreadModelLike, ThreadSummaryFields} from '../types/thread.js';
 
 type ThreadMessage = ReturnType<ThreadModelLike['messages']>[number];
@@ -31,5 +32,6 @@ export function summaryFieldsOf(thread: ThreadModelLike, threadId: string): Thre
 		labelIds: thread.labelIds(),
 		totalTimeToReadSeconds: totalTimeToReadSecondsForThread,
 		recentMessageReadTimeSeconds: mostRecentMessage?.getReadTimeSeconds() ?? 0,
+		followUpFacts: followUpFactsOf(messagesInThread),
 	};
 }

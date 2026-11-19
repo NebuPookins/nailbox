@@ -1,3 +1,5 @@
+import type {FollowUpFacts, FollowUpMessage} from '../domain/follow_up.js';
+
 export interface PersonDto {
 	name: string;
 	email?: string;
@@ -52,10 +54,17 @@ export interface ThreadSummaryDto {
 	isWhenIHaveTime: boolean;
 	totalTimeToReadSeconds: number;
 	recentMessageReadTimeSeconds: number;
+	/** Raised by the follow-up reminder: my latest message got no reply in time. */
+	awaitingReply: boolean;
 }
 
-/** The parts of a thread's summary that don't depend on the time or on hideUntils. */
-export type ThreadSummaryFields = Omit<ThreadSummaryDto, 'visibility' | 'isWhenIHaveTime'>;
+/**
+ * The parts of a thread's summary that don't depend on the time, on
+ * hideUntils or on follow-up choices, plus what the follow-up reminder needs.
+ */
+export type ThreadSummaryFields = Omit<ThreadSummaryDto, 'visibility' | 'isWhenIHaveTime' | 'awaitingReply'> & {
+	followUpFacts: FollowUpFacts | null;
+};
 
 export interface BundleSummaryDto {
 	type: 'bundle';
@@ -71,6 +80,8 @@ export interface BundleSummaryDto {
 	memberThreads: ThreadSummaryDto[];
 	totalTimeToReadSeconds: number;
 	recentMessageReadTimeSeconds: number;
+	/** Whether any member is awaiting a reply, which shows the whole bundle in "Awaiting reply". */
+	awaitingReply: boolean;
 }
 
 export type ThreadRowItem = ThreadSummaryDto | BundleSummaryDto;
@@ -108,7 +119,7 @@ export interface ThreadModelLike {
 	_data: PersistedThread;
 	id(): string;
 	snippet(): string;
-	messages(): Array<{
+	messages(): Array<FollowUpMessage & {
 		getReadTimeSeconds(): number;
 		getInternalDate(): string;
 	}>;
@@ -148,6 +159,8 @@ export interface ThreadRepository {
 	 * repository's own writes. Needs threadModelModule.
 	 */
 	listThreadSummaries(): Promise<readonly ThreadSummaryFields[]>;
+	/** The cached thread's summary (see listThreadSummaries); undefined if it isn't cached or can't be read. */
+	readSummary(threadId: string): Promise<ThreadSummaryFields | undefined>;
 	/**
 	 * Read before fetching a thread from Gmail and passed to saveThreadJson,
 	 * so the save is refused if the thread was deleted meanwhile.

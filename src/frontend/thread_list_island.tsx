@@ -16,8 +16,10 @@ import {
 	type ThreadGroup,
 	type ThreadOpenPayload,
 	type ThreadRowItem,
+	type NoReplyNeededPayload,
 	type ThreadSummary,
 } from './thread_grouping.js';
+import { AWAITING_REPLY_GROUP } from '../server/types/grouping_rules.js';
 
 interface Person {
 	name: string;
@@ -68,16 +70,33 @@ function SenderSummary({ senders, title, onAddSenderRule }: SenderSummaryProps) 
 	);
 }
 
+/** Shown on rows raised by the follow-up reminder. */
+function AwaitingReplyIcon() {
+	return <span className="bi bi-hourglass-split awaiting-reply-icon" title="Awaiting reply" aria-label="Awaiting reply" style={{marginRight: '6px'}}></span>;
+}
+
+/**
+ * Whether the thread is in the Gmail inbox. Done, Delete, Label and Spam are
+ * only offered then, as their Undo puts the thread back in the inbox; a thread
+ * outside it is only listed because it is awaiting a reply.
+ */
+function isInInbox(thread: ThreadSummary): boolean {
+	return thread.labelIds.includes('INBOX');
+}
+
 interface ThreadRowProps {
 	thread: ThreadSummary;
 	labels: LabelInfo[];
 	isRemoving: boolean;
+	/** Offer "No reply needed": the row is raised and shown in "Awaiting reply". */
+	showNoReplyNeeded: boolean;
 	showCheckbox?: boolean;
 	isSelected?: boolean;
 	onAddSenderRule: (senderEmail: string) => void;
 	onArchive: (threadId: string) => void;
 	onDelete: (threadId: string) => void;
 	onMarkSpam: (threadId: string) => void;
+	onNoReplyNeeded: (payload: NoReplyNeededPayload) => void;
 	onOpenLaterPicker: (payload: LaterPickerPayload) => void;
 	onOpenLabelPicker: (payload: LaterPickerPayload) => void;
 	onOpenThread: (payload: ThreadOpenPayload) => void;
@@ -116,7 +135,7 @@ function useCollapseWhileRemoving(rowRef: React.RefObject<HTMLDivElement | null>
 	}, [isRemoving]);
 }
 
-function ThreadRow({ thread, labels, isRemoving, showCheckbox, isSelected, onAddSenderRule, onArchive, onDelete, onMarkSpam, onOpenLaterPicker, onOpenLabelPicker, onOpenThread, onToggleSelect, onDebugGrouping }: ThreadRowProps) {
+function ThreadRow({ thread, labels, isRemoving, showNoReplyNeeded, showCheckbox, isSelected, onAddSenderRule, onArchive, onDelete, onMarkSpam, onNoReplyNeeded, onOpenLaterPicker, onOpenLabelPicker, onOpenThread, onToggleSelect, onDebugGrouping }: ThreadRowProps) {
 	const rowRef = useRef<HTMLDivElement>(null);
 
 	useCollapseWhileRemoving(rowRef, isRemoving);
@@ -124,6 +143,7 @@ function ThreadRow({ thread, labels, isRemoving, showCheckbox, isSelected, onAdd
 	const senders = Array.isArray(thread.senders) ? thread.senders : [];
 	const receivers = Array.isArray(thread.receivers) ? thread.receivers : [];
 	const mainDisplayedLabelIds = getThreadMainDisplayedLabelIds(thread);
+	const inInbox = isInInbox(thread);
 
 	function handleRowClick(e: React.MouseEvent<HTMLDivElement>) {
 		e.stopPropagation();
@@ -140,6 +160,7 @@ function ThreadRow({ thread, labels, isRemoving, showCheckbox, isSelected, onAdd
 			snippet: thread.snippet || '',
 			senders: senders,
 			receivers: receivers,
+			inInbox: inInbox,
 		});
 	}
 
@@ -161,6 +182,7 @@ function ThreadRow({ thread, labels, isRemoving, showCheckbox, isSelected, onAdd
 							style={{marginRight: '8px'}}
 						/>
 					) : null}
+					{thread.awaitingReply ? <AwaitingReplyIcon /> : null}
 					<strong>From&nbsp;</strong>
 					<SenderSummary
 						senders={senders}
@@ -208,20 +230,33 @@ function ThreadRow({ thread, labels, isRemoving, showCheckbox, isSelected, onAdd
 					<br />
 					{!showCheckbox ? (
 						<React.Fragment>
-							<button
-								className="btn btn-sm btn-success archive-thread"
-								title="Done"
-								onClick={function(e) { e.stopPropagation(); onArchive(thread.threadId); }}
-							>
-								<span className="bi bi-check-lg"></span>
-							</button>
-							<button
-								className="btn btn-sm btn-danger delete"
-								title="Delete"
-								onClick={function(e) { e.stopPropagation(); onDelete(thread.threadId); }}
-							>
-								<span className="bi bi-x-lg"></span>
-							</button>
+							{showNoReplyNeeded ? (
+								<button
+									className="btn btn-sm btn-outline-success no-reply-needed"
+									title="No reply needed"
+									onClick={function(e) { e.stopPropagation(); onNoReplyNeeded({ threadId: thread.threadId, inInbox: inInbox }); }}
+								>
+									<span className="bi bi-hourglass-bottom"></span>
+								</button>
+							) : null}
+							{inInbox ? (
+								<React.Fragment>
+									<button
+										className="btn btn-sm btn-success archive-thread"
+										title="Done"
+										onClick={function(e) { e.stopPropagation(); onArchive(thread.threadId); }}
+									>
+										<span className="bi bi-check-lg"></span>
+									</button>
+									<button
+										className="btn btn-sm btn-danger delete"
+										title="Delete"
+										onClick={function(e) { e.stopPropagation(); onDelete(thread.threadId); }}
+									>
+										<span className="bi bi-x-lg"></span>
+									</button>
+								</React.Fragment>
+							) : null}
 							<button
 								className="btn btn-sm btn-warning later"
 								title="Later"
@@ -229,20 +264,24 @@ function ThreadRow({ thread, labels, isRemoving, showCheckbox, isSelected, onAdd
 							>
 								<span className="bi bi-clock"></span>
 							</button>
-							<button
-								className="btn btn-sm btn-primary label-thread"
-								title="Label"
-								onClick={function(e) { e.stopPropagation(); onOpenLabelPicker({ threadId: thread.threadId, subject: thread.subject || '' }); }}
-							>
-								<span className="bi bi-list-ul"></span>
-							</button>
-							<button
-								className="btn btn-sm btn-info mark-spam"
-								title="Report spam"
-								onClick={function(e) { e.stopPropagation(); onMarkSpam(thread.threadId); }}
-							>
-								<span className="bi bi-slash-circle"></span>
-							</button>
+							{inInbox ? (
+								<React.Fragment>
+									<button
+										className="btn btn-sm btn-primary label-thread"
+										title="Label"
+										onClick={function(e) { e.stopPropagation(); onOpenLabelPicker({ threadId: thread.threadId, subject: thread.subject || '' }); }}
+									>
+										<span className="bi bi-list-ul"></span>
+									</button>
+									<button
+										className="btn btn-sm btn-info mark-spam"
+										title="Report spam"
+										onClick={function(e) { e.stopPropagation(); onMarkSpam(thread.threadId); }}
+									>
+										<span className="bi bi-slash-circle"></span>
+									</button>
+								</React.Fragment>
+							) : null}
 							<a
 								className="btn btn-sm btn-outline-secondary view-on-gmail"
 								title="View on Gmail"
@@ -292,6 +331,8 @@ function BundleRow({ bundle, isExpanded, isRemoving, children, showCheckbox, isS
 	useCollapseWhileRemoving(rowRef, isRemoving);
 
 	const senders = Array.isArray(bundle.senders) ? bundle.senders : [];
+	// Archive all and Label all only act on members in the inbox.
+	const hasInboxMember = (bundle.memberThreads ?? []).some(isInInbox);
 
 	function handleRowClick(e: React.MouseEvent<HTMLDivElement>) {
 		if ((e.target as Element).closest('button, a, input, select, textarea, label')) {
@@ -322,6 +363,7 @@ function BundleRow({ bundle, isExpanded, isRemoving, children, showCheckbox, isS
 							style={{marginRight: '8px'}}
 						/>
 					) : null}
+					{bundle.awaitingReply ? <AwaitingReplyIcon /> : null}
 					<span className="bi bi-files" title="Bundle" style={{marginRight: '6px'}}></span>
 					<strong>From&nbsp;</strong>
 					<SenderSummary
@@ -350,13 +392,15 @@ function BundleRow({ bundle, isExpanded, isRemoving, children, showCheckbox, isS
 					<span className="bi bi-clock"></span>{' '}
 					{formatReadTime(bundle.recentMessageReadTimeSeconds) as string}
 					<br />
-					<button
-						className="btn btn-sm btn-success archive-thread"
-						title="Archive all"
-						onClick={function(e) { e.stopPropagation(); onArchive(bundle.bundleId); }}
-					>
-						<span className="bi bi-check-lg"></span>
-					</button>
+					{hasInboxMember ? (
+						<button
+							className="btn btn-sm btn-success archive-thread"
+							title="Archive all"
+							onClick={function(e) { e.stopPropagation(); onArchive(bundle.bundleId); }}
+						>
+							<span className="bi bi-check-lg"></span>
+						</button>
+					) : null}
 					<button
 						className="btn btn-sm btn-warning later"
 						title="Later"
@@ -364,13 +408,15 @@ function BundleRow({ bundle, isExpanded, isRemoving, children, showCheckbox, isS
 					>
 						<span className="bi bi-clock"></span>
 					</button>
-					<button
-						className="btn btn-sm btn-primary label-bundle"
-						title="Label all"
-						onClick={function(e) { e.stopPropagation(); onOpenLabelPicker({ bundleId: bundle.bundleId }); }}
-					>
-						<span className="bi bi-list-ul"></span>
-					</button>
+					{hasInboxMember ? (
+						<button
+							className="btn btn-sm btn-primary label-bundle"
+							title="Label all"
+							onClick={function(e) { e.stopPropagation(); onOpenLabelPicker({ bundleId: bundle.bundleId }); }}
+						>
+							<span className="bi bi-list-ul"></span>
+						</button>
+					) : null}
 					<button
 						className="btn btn-sm btn-info"
 						title="Edit bundle membership"
@@ -477,6 +523,7 @@ interface ThreadListAppProps {
 	onArchive: (threadId: string) => void;
 	onDelete: (threadId: string) => void;
 	onMarkSpam: (threadId: string) => void;
+	onNoReplyNeeded: (payload: NoReplyNeededPayload) => void;
 	onOpenLaterPicker: (payload: LaterPickerPayload) => void;
 	onOpenLabelPicker: (payload: LaterPickerPayload) => void;
 	onOpenThread: (payload: ThreadOpenPayload) => void;
@@ -489,7 +536,7 @@ interface ThreadListAppProps {
 	onDebugGrouping: (item: ThreadRowItem) => void;
 }
 
-function ThreadListApp({ groups, labels, removingThreadIds, removingBundleIds, onAddSenderRule, onArchive, onDelete, onMarkSpam, onOpenLaterPicker, onOpenLabelPicker, onOpenThread, onCreateBundle, onEditBundle, onArchiveBundle, onOpenLaterPickerForBundle, onOpenLabelPickerForBundle, onUngroup, onDebugGrouping }: ThreadListAppProps) {
+function ThreadListApp({ groups, labels, removingThreadIds, removingBundleIds, onAddSenderRule, onArchive, onDelete, onMarkSpam, onNoReplyNeeded, onOpenLaterPicker, onOpenLabelPicker, onOpenThread, onCreateBundle, onEditBundle, onArchiveBundle, onOpenLaterPickerForBundle, onOpenLabelPickerForBundle, onUngroup, onDebugGrouping }: ThreadListAppProps) {
 	const [selectionMode, setSelectionMode] = useState(false);
 	const [selectedThreadIds, setSelectedThreadIds] = useState<Set<string>>(new Set());
 	const [selectedMergeBundleIds, setSelectedMergeBundleIds] = useState<Set<string>>(new Set());
@@ -596,7 +643,12 @@ function ThreadListApp({ groups, labels, removingThreadIds, removingBundleIds, o
 		return { label: group.label || '', stats: formatGroupReadTimeStats(group.items) };
 	}) : [];
 
-	function renderItemRow(item: ThreadRowItem): React.ReactElement {
+	/**
+	 * @param inAwaitingReplyGroup whether the row is shown in "Awaiting reply",
+	 *   so its raised threads offer "No reply needed". Quick Deal has no groups,
+	 *   so there every raised thread offers it.
+	 */
+	function renderItemRow(item: ThreadRowItem, inAwaitingReplyGroup: boolean): React.ReactElement {
 		if (item.type === 'bundle') {
 			const bundle = item as BundleSummary;
 			const isExpanded = expandedBundleIds.has(bundle.bundleId);
@@ -626,12 +678,14 @@ function ThreadListApp({ groups, labels, removingThreadIds, removingBundleIds, o
 								thread={thread}
 								labels={labels}
 								isRemoving={removingThreadIds.has(thread.threadId)}
+								showNoReplyNeeded={inAwaitingReplyGroup && thread.awaitingReply}
 								showCheckbox={isEditingThisBundle}
 								isSelected={selectedThreadIds.has(thread.threadId)}
 								onAddSenderRule={onAddSenderRule}
 								onArchive={onArchive}
 								onDelete={onDelete}
 								onMarkSpam={onMarkSpam}
+								onNoReplyNeeded={onNoReplyNeeded}
 								onOpenLaterPicker={onOpenLaterPicker}
 								onOpenLabelPicker={onOpenLabelPicker}
 								onOpenThread={onOpenThread}
@@ -651,12 +705,14 @@ function ThreadListApp({ groups, labels, removingThreadIds, removingBundleIds, o
 				thread={thread}
 				labels={labels}
 				isRemoving={removingThreadIds.has(thread.threadId)}
+				showNoReplyNeeded={inAwaitingReplyGroup && thread.awaitingReply}
 				showCheckbox={selectionMode && !isBundled}
 				isSelected={selectedThreadIds.has(thread.threadId)}
 				onAddSenderRule={onAddSenderRule}
 				onArchive={onArchive}
 				onDelete={onDelete}
 				onMarkSpam={onMarkSpam}
+				onNoReplyNeeded={onNoReplyNeeded}
 				onOpenLaterPicker={onOpenLaterPicker}
 				onOpenLabelPicker={onOpenLabelPicker}
 				onOpenThread={onOpenThread}
@@ -708,7 +764,7 @@ function ThreadListApp({ groups, labels, removingThreadIds, removingBundleIds, o
 						return a.recentMessageReadTimeSeconds - b.recentMessageReadTimeSeconds;
 					}
 					const sortedItems = [...normalItems.sort(byRecentTime), ...laterItems.sort(byRecentTime)];
-					return sortedItems.map(renderItemRow);
+					return sortedItems.map(function(item) { return renderItemRow(item, true); });
 				})() : groups.map(function(group, groupIdx) {
 					return (
 						<React.Fragment key={groupIdx}>
@@ -718,7 +774,7 @@ function ThreadListApp({ groups, labels, removingThreadIds, removingBundleIds, o
 									{groupNavEntries[groupIdx].stats}
 								</span>
 							</div>
-							{group.items.map(renderItemRow)}
+							{group.items.map(function(item) { return renderItemRow(item, group.label === AWAITING_REPLY_GROUP); })}
 						</React.Fragment>
 					);
 				})}
@@ -735,6 +791,7 @@ interface MountThreadListIslandDeps {
 	onArchive: (threadId: string) => void;
 	onDelete: (threadId: string) => void;
 	onMarkSpam: (threadId: string) => void;
+	onNoReplyNeeded: (payload: NoReplyNeededPayload) => void;
 	onOpenLaterPicker: (payload: LaterPickerPayload) => void;
 	onOpenLabelPicker: (payload: LaterPickerPayload) => void;
 	onOpenThread: (payload: ThreadOpenPayload) => void;
@@ -747,7 +804,7 @@ interface MountThreadListIslandDeps {
 	onDebugGrouping: (item: ThreadRowItem) => void;
 }
 
-export function mountThreadListIsland({ container, onAddSenderRule, onArchive, onDelete, onMarkSpam, onOpenLaterPicker, onOpenLabelPicker, onOpenThread, onCreateBundle, onEditBundle, onArchiveBundle, onOpenLaterPickerForBundle, onOpenLabelPickerForBundle, onUngroup, onDebugGrouping }: MountThreadListIslandDeps) {
+export function mountThreadListIsland({ container, onAddSenderRule, onArchive, onDelete, onMarkSpam, onNoReplyNeeded, onOpenLaterPicker, onOpenLabelPicker, onOpenThread, onCreateBundle, onEditBundle, onArchiveBundle, onOpenLaterPickerForBundle, onOpenLabelPickerForBundle, onUngroup, onDebugGrouping }: MountThreadListIslandDeps) {
 	const root = createRoot(container);
 	let latestGroups: readonly ThreadGroup[] = [];
 	/** Rows that left the latest groups and are still animating out, by animatingRowKey. */
@@ -766,6 +823,7 @@ export function mountThreadListIsland({ container, onAddSenderRule, onArchive, o
 				onArchive={onArchive}
 				onDelete={onDelete}
 				onMarkSpam={onMarkSpam}
+				onNoReplyNeeded={onNoReplyNeeded}
 				onOpenLaterPicker={onOpenLaterPicker}
 				onOpenLabelPicker={onOpenLabelPicker}
 				onOpenThread={onOpenThread}

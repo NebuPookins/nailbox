@@ -2,7 +2,8 @@ import util from 'util';
 
 import type {Application, Request, Response} from 'express';
 
-import {normalizeGmailMoveThreadDto, normalizeHideUntilDto} from '../validation/contracts.js';
+import {settleThreadAfterLeavingInbox} from '../services/inbox_removal.js';
+import {isInInbox, normalizeGmailMoveThreadDto, normalizeHideUntilDto} from '../validation/contracts.js';
 
 function validateBundleThreadIds(value: unknown): {threadIds?: string[]; humanErrorMessage?: string} {
 	if (!value || !Array.isArray((value as {threadIds?: unknown}).threadIds)) {
@@ -25,11 +26,70 @@ export default function registerBundleRoutes(app: Application, dependencies: any
 	const {
 		bundles,
 		hideUntils,
+		lastRefresheds,
 		logger,
 		notifyThreadsChanged,
 		threadRepository,
+		threadService,
 		withGmailApi,
 	} = dependencies;
+
+	/**
+	 * The bundle's members that are in the inbox. A member outside it (one
+	 * only listed because it is awaiting a reply) is left alone by Archive all
+	 * and Label all, as their Undo puts threads back in the inbox.
+	 */
+	async function inboxThreadIdsOf(bundle: {threadIds: string[]}): Promise<string[]> {
+		const inInbox = await Promise.all(bundle.threadIds.map(async (threadId) => {
+			const summary = await threadRepository.readSummary(threadId);
+			// Not cached (e.g. evicted meanwhile): treated as in the inbox, as before.
+			return summary === undefined || isInInbox(summary);
+		}));
+		return bundle.threadIds.filter((_threadId, index) => inInbox[index]);
+	}
+
+	/**
+	 * Runs the Gmail change on each of the bundle's inbox members, then
+	 * updates the cache for each; the members leave the bundle, which
+	 * dissolves once fewer than 2 remain. Responds 200, or 500 if a member's
+	 * cached copy couldn't be updated.
+	 */
+	async function removeBundleMembersFromInbox(
+		res: Response,
+		bundle: {bundleId: string; threadIds: string[]},
+		describe: string,
+		modifyJson: {removeLabelIds: string[]; addLabelIds?: string[]},
+	): Promise<void> {
+		const threadIds = await inboxThreadIdsOf(bundle);
+		const outcomes = await withGmailApi(res, async (gmailRequest: any) => {
+			await Promise.all(threadIds.map((threadId) => {
+				logger.info(`${describe} thread ${threadId} (bundle ${bundle.bundleId}).`);
+				return gmailRequest({
+					method: 'POST',
+					path: `/threads/${threadId}/modify`,
+					json: modifyJson,
+				});
+			}));
+			// One at a time, as each one saves the bundles file.
+			const settled: boolean[] = [];
+			for (const threadId of threadIds) {
+				settled.push(await settleThreadAfterLeavingInbox({
+					gmailRequest,
+					threadId,
+					bundles,
+					lastRefresheds,
+					threadRepository,
+					threadService,
+				}));
+			}
+			return settled;
+		});
+		if (outcomes == null) {
+			return;
+		}
+		notifyThreadsChanged?.('bundle-removed');
+		res.sendStatus(outcomes.every(Boolean) ? 200 : 500);
+	}
 
 	app.get('/api/bundles', function(req: Request, res: Response) {
 		try {
@@ -173,30 +233,10 @@ export default function registerBundleRoutes(app: Application, dependencies: any
 				return;
 			}
 			const {labelId} = normalizeGmailMoveThreadDto(req.body);
-			const gmailResult = await withGmailApi(res, async (gmailRequest: any) => {
-				await Promise.all(bundle.threadIds.map((threadId: string) => {
-					logger.info(`Labeling thread ${threadId} (bundle ${bundleId}) with label ${labelId}.`);
-					return gmailRequest({
-						method: 'POST',
-						path: `/threads/${threadId}/modify`,
-						json: {
-							removeLabelIds: ['INBOX', 'UNREAD'],
-							addLabelIds: [labelId],
-						},
-					});
-				}));
-				return true;
+			await removeBundleMembersFromInbox(res, bundle, `Labeling with label ${labelId}`, {
+				removeLabelIds: ['INBOX', 'UNREAD'],
+				addLabelIds: [labelId],
 			});
-			if (gmailResult == null) {
-				return;
-			}
-			await Promise.all(bundle.threadIds.map((threadId: string) =>
-				threadRepository.deleteThread(threadId)
-			));
-			bundles.deleteBundle(bundleId);
-			await bundles.save();
-			notifyThreadsChanged?.('bundle-removed');
-			res.sendStatus(200);
 		} catch (error) {
 			const err = error as Error & {code?: string};
 			if (err.code === 'INVALID_CONTRACT') {
@@ -216,27 +256,7 @@ export default function registerBundleRoutes(app: Application, dependencies: any
 				res.sendStatus(404);
 				return;
 			}
-			const gmailResult = await withGmailApi(res, async (gmailRequest: any) => {
-				await Promise.all(bundle.threadIds.map((threadId: string) => {
-					logger.info(`Archiving thread ${threadId} (bundle ${bundleId}).`);
-					return gmailRequest({
-						method: 'POST',
-						path: `/threads/${threadId}/modify`,
-						json: {removeLabelIds: ['INBOX']},
-					});
-				}));
-				return true;
-			});
-			if (gmailResult == null) {
-				return;
-			}
-			await Promise.all(bundle.threadIds.map((threadId: string) =>
-				threadRepository.deleteThread(threadId)
-			));
-			bundles.deleteBundle(bundleId);
-			await bundles.save();
-			notifyThreadsChanged?.('bundle-removed');
-			res.sendStatus(200);
+			await removeBundleMembersFromInbox(res, bundle, 'Archiving', {removeLabelIds: ['INBOX']});
 		} catch (error) {
 			logger.error(util.inspect(error));
 			res.sendStatus(500);

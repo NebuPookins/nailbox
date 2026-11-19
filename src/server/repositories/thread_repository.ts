@@ -108,6 +108,11 @@ export function createThreadRepository(dependencies: {
 		return [...summaries.values()].filter((fields): fields is ThreadSummaryFields => fields !== undefined);
 	}
 
+	async function readSummary(threadId: string): Promise<ThreadSummaryFields | undefined> {
+		await listThreadSummaries();
+		return summaries.get(threadId);
+	}
+
 	async function scanThreadSummaries(): Promise<void> {
 		// Bounded, as reading thousands of files at once risks EMFILE.
 		await mapWithConcurrency(await listThreadIds(), SCAN_CONCURRENCY, scanThreadSummary);
@@ -264,6 +269,7 @@ export function createThreadRepository(dependencies: {
 		listThreadIds,
 		listThreadSummaries,
 		readDeletionCount,
+		readSummary,
 		readHistoryId,
 		readThread,
 		readThreadJson,

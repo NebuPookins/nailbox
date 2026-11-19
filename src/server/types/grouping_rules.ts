@@ -16,6 +16,9 @@ export interface GroupingRulesConfig {
 
 export const WHEN_I_HAVE_TIME_SUFFIX = ' - When I Have Time';
 
+/** The group raised follow-up reminders are shown in, between "Others" and the rules' groups. */
+export const AWAITING_REPLY_GROUP = 'Awaiting reply';
+
 /**
  * The groups an item is shown in, given the names of the rules it matches (in
  * rule order). Rules are views, not a sort: the item appears once under each

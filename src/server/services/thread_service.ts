@@ -3,6 +3,18 @@ import util from 'util';
 import {createLogger} from '../../../helpers/logger.js';
 
 import {removeThreadFromBundle} from '../../../models/bundle.js';
+import {Message} from '../../../models/message.js';
+import {
+	DEFAULT_FOLLOW_UP_BUSINESS_DAYS,
+	emptyFollowUpState,
+	followUpFactsOf,
+	followUpStatus,
+	isAwaitingReply,
+	replyMessageIds,
+	type FollowUpFacts,
+	type FollowUpStatus,
+} from '../domain/follow_up.js';
+import type {FollowUpRepository} from '../repositories/follow_up_repository.js';
 import {countWords, htmlToPlainText, readTimeSecondsFor, sanitizeEmailHtml} from './email_html.js';
 import {verifySender} from './sender_verification.js';
 import {
@@ -16,12 +28,38 @@ import type {PersistedMessage, PersistedThread, ThreadSummaryDto, ThreadMessageD
 
 const logger = createLogger({filename: 'src/server/services/thread_service.ts', level: 'info'});
 
+// Without a follow-up repository nothing is tracked: no sent mail is that new.
+const NOTHING_TRACKED = {read: () => emptyFollowUpState(Number.POSITIVE_INFINITY)};
+
+/**
+ * Whether a thread with this follow-up status shows in the list: an inbox
+ * thread in its usual place unless "Not a real reply" hides it until the
+ * reminder fires, and any raised thread in "Awaiting reply".
+ */
+function isListed(inInbox: boolean, followUp: FollowUpStatus): boolean {
+	switch (followUp.kind) {
+		case 'raised':
+			return true;
+		case 'waiting':
+			return inInbox && !followUp.hiddenUntilRaised;
+		case 'untracked':
+			return inInbox;
+	}
+}
+
 export function createThreadService(dependencies: {
 	threadRepository?: any;
 	MessageClass?: any;
 	bundles?: any;
+	followUps?: Pick<FollowUpRepository, 'read'>;
 } = {}) {
-	const {threadRepository: repository, MessageClass, bundles} = dependencies;
+	const {threadRepository: repository, MessageClass = Message, bundles, followUps = NOTHING_TRACKED} = dependencies;
+
+	/** Whether the thread is waiting on a reply to my latest message, so must stay cached. */
+	function isPayloadAwaitingReply(threadPayload: PersistedThread): boolean {
+		const messages = threadPayload.messages.map((message) => new MessageClass(message));
+		return isAwaitingReply(threadPayload.id, followUpFactsOf(messages), followUps.read());
+	}
 
 	function markRefreshed(lastRefresheds: any, threadId: string): void {
 		lastRefresheds.markRefreshed(threadId).catch((saveError: any) => {
@@ -65,8 +103,8 @@ export function createThreadService(dependencies: {
 		}
 
 		const noMessageInInbox = !threadPayload.messages.some(isInInbox);
-		if (noMessageInInbox) {
-			logger.info(`Evicting thread ${threadId} because no message in the thread is in the inbox.`);
+		if (noMessageInInbox && !isPayloadAwaitingReply(threadPayload)) {
+			logger.info(`Evicting thread ${threadId} because no message in the thread is in the inbox and it isn't awaiting a reply.`);
 			const outcome = await repository.evictThread(threadId, threadPayload.historyId);
 			if ((outcome === 'deleted' || outcome === 'absent') && bundles) {
 				await removeThreadFromBundle(bundles, threadId);
@@ -100,22 +138,41 @@ export function createThreadService(dependencies: {
 		};
 	}
 
+	/**
+	 * The listed threads: those in the inbox plus those raised by the
+	 * follow-up reminder (see isListed), most relevant first.
+	 */
 	async function getMostRelevantThreads({
 		hideUntils,
 		limit = 100,
+		followUpBusinessDays = DEFAULT_FOLLOW_UP_BUSINESS_DAYS,
+		now = Date.now(),
 	}: {
 		hideUntils: any;
 		limit?: number;
+		followUpBusinessDays?: number;
+		now?: number;
 	}): Promise<ThreadSummaryDto[]> {
 		const summaries: readonly ThreadSummaryFields[] = await repository.listThreadSummaries();
-		const now = Date.now();
-		const formattedThreads: ThreadSummaryDto[] = summaries.flatMap((fields) => {
+		const followUpState = followUps.read();
+		const formattedThreads: ThreadSummaryDto[] = summaries.flatMap(({followUpFacts, ...fields}) => {
 			try {
+				const followUp = followUpStatus({
+					threadId: fields.threadId,
+					facts: followUpFacts,
+					state: followUpState,
+					businessDays: followUpBusinessDays,
+					now,
+				});
+				if (!isListed(isInInbox(fields), followUp)) {
+					return [];
+				}
 				const hideUntil = hideUntils.get({threadId: fields.threadId, lastUpdated: fields.lastUpdated});
 				return [normalizeThreadSummaryDto({
 					...fields,
 					visibility: hideUntil.getVisibility(fields.lastUpdated, now),
 					isWhenIHaveTime: hideUntil.isWhenIHaveTime(),
+					awaitingReply: followUp.kind === 'raised',
 				})];
 			} catch (error) {
 				logger.warn(`Couldn't summarise certain threads in getMostRelevantThreads. Ignoring and continuing. threadId=${fields.threadId} ${util.inspect(error)}`);
@@ -127,12 +184,38 @@ export function createThreadService(dependencies: {
 		return formattedThreads;
 	}
 
-	async function getThreadMessages(threadId: string): Promise<{thread: any; data: {messages: ThreadMessageDto[]}}> {
+	/** What the cached thread says about my latest message in it; null if it isn't cached or I never wrote in it. */
+	async function cachedFollowUpFacts(threadId: string): Promise<FollowUpFacts | null> {
+		const fields: ThreadSummaryFields | undefined = await repository.readSummary(threadId);
+		return fields?.followUpFacts ?? null;
+	}
+
+	/** Whether the cached thread is waiting on a reply to my latest message (raised or not yet). */
+	async function isThreadAwaitingReply(threadId: string): Promise<boolean> {
+		return isAwaitingReply(threadId, await cachedFollowUpFacts(threadId), followUps.read());
+	}
+
+	/** Ids of the cached threads the follow-up reminder has raised as of `now`. */
+	async function listRaisedThreadIds({followUpBusinessDays = DEFAULT_FOLLOW_UP_BUSINESS_DAYS, now = Date.now()}: {
+		followUpBusinessDays?: number;
+		now?: number;
+	} = {}): Promise<string[]> {
+		const summaries: readonly ThreadSummaryFields[] = await repository.listThreadSummaries();
+		const state = followUps.read();
+		return summaries
+			.filter(({threadId, followUpFacts}) => followUpStatus({threadId, facts: followUpFacts, state, businessDays: followUpBusinessDays, now}).kind === 'raised')
+			.map(({threadId}) => threadId);
+	}
+
+	async function getThreadMessages(threadId: string): Promise<{thread: any; data: {messages: ThreadMessageDto[]; inInbox: boolean; replyMessageIds: string[]}}> {
 		const thread = await repository.readThread(threadId);
+		const messages = thread.messages();
 		return {
 			thread,
 			data: {
-				messages: thread.messages().map(loadRelevantDataFromMessage),
+				messages: messages.map(loadRelevantDataFromMessage),
+				inInbox: thread.labelIds().includes('INBOX'),
+				replyMessageIds: replyMessageIds(threadId, followUpFactsOf(messages), followUps.read()),
 			},
 		};
 	}
@@ -151,8 +234,11 @@ export function createThreadService(dependencies: {
 	}
 
 	return {
+		cachedFollowUpFacts,
 		getMostRelevantThreads,
 		getThreadMessage,
+		isThreadAwaitingReply,
+		listRaisedThreadIds,
 		getThreadMessages,
 		loadRelevantDataFromMessage,
 		saveThreadPayload,

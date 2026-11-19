@@ -1,9 +1,9 @@
 import type {ThreadSortInfo} from '../../../models/hide_until.js';
 import type {AppConfig} from '../types/config.js';
-import {groupLabelsFor, WHEN_I_HAVE_TIME_SUFFIX, type GroupingRule, type GroupingRulesConfig} from '../types/grouping_rules.js';
+import {AWAITING_REPLY_GROUP, groupLabelsFor, WHEN_I_HAVE_TIME_SUFFIX, type GroupingRule, type GroupingRulesConfig} from '../types/grouping_rules.js';
 import type {ThreadSummaryDto, BundleSummaryDto, ThreadRowItem, ThreadGroupDto} from '../types/thread.js';
 import type {BundleDto} from '../types/bundle.js';
-import {normalizeGroupingRulesConfig} from '../validation/contracts.js';
+import {isInInbox, normalizeGroupingRulesConfig} from '../validation/contracts.js';
 
 export function getEmailGroupingRules(config: AppConfig): GroupingRulesConfig {
 	return normalizeGroupingRulesConfig(config.emailGroupingRules);
@@ -59,6 +59,7 @@ export function buildBundleSummary(bundle: BundleDto, memberThreads: ThreadSumma
 		memberThreads,
 		totalTimeToReadSeconds,
 		recentMessageReadTimeSeconds: latestThread.recentMessageReadTimeSeconds,
+		awaitingReply: memberThreads.some((thread) => thread.awaitingReply),
 	};
 }
 
@@ -96,6 +97,16 @@ function itemMatchesRule(item: ThreadRowItem, rule: GroupingRule): boolean {
 function sortKeyOf(item: ThreadRowItem): ThreadSortInfo {
 	const {threadId, lastUpdated} = item.type === 'bundle' ? representativeMember(item.memberThreads) : item;
 	return {threadId, lastUpdated};
+}
+
+/**
+ * Whether the item shows in its usual groups. Only threads awaiting a reply
+ * are listed without being in the inbox, and those show just in "Awaiting
+ * reply"; a bundle shows in its usual groups while any member is in the inbox.
+ */
+function showsInUsualGroups(item: ThreadRowItem): boolean {
+	const threadShowsInUsualGroups = (thread: ThreadSummaryDto): boolean => !thread.awaitingReply || isInInbox(thread);
+	return item.type === 'bundle' ? item.memberThreads.some(threadShowsInUsualGroups) : threadShowsInUsualGroups(item);
 }
 
 export function groupThreads(
@@ -143,7 +154,8 @@ export function groupThreads(
 
 	allItems.forEach((item) => {
 		const matchedRuleNames = groupingRules.rules.filter((rule) => itemMatchesRule(item, rule)).map((rule) => rule.name);
-		groupLabelsFor(item.visibility === 'when-i-have-time', matchedRuleNames).forEach((key) => {
+		const usualLabels = showsInUsualGroups(item) ? groupLabelsFor(item.visibility === 'when-i-have-time', matchedRuleNames) : [];
+		[...usualLabels, ...(item.awaitingReply ? [AWAITING_REPLY_GROUP] : [])].forEach((key) => {
 			(groupedItems[key] ??= []).push(item);
 		});
 	});
@@ -181,6 +193,9 @@ export function groupThreads(
 		groupPriority[rule.name] = rule.priority;
 	});
 
+	// Groups without a rule priority (such as "Others") come first, then
+	// "Awaiting reply", then the rules' groups by priority.
+	const sectionOf = (label: string): number => (label === AWAITING_REPLY_GROUP ? 1 : Object.hasOwn(groupPriority, label) ? 2 : 0);
 	orderedGroupThreads.sort((groupA, groupB) => {
 		const labelA = groupA.label.replace(WHEN_I_HAVE_TIME_SUFFIX, '');
 		const labelB = groupB.label.replace(WHEN_I_HAVE_TIME_SUFFIX, '');
@@ -191,6 +206,9 @@ export function groupThreads(
 		}
 		if (!whenIHaveTimeA && whenIHaveTimeB) {
 			return -1;
+		}
+		if (sectionOf(labelA) !== sectionOf(labelB)) {
+			return sectionOf(labelA) - sectionOf(labelB);
 		}
 		if (groupPriority[labelA]) {
 			if (groupPriority[labelB]) {

@@ -3,6 +3,7 @@ import util from 'util';
 import type {Application, Request, Response} from 'express';
 
 import {getGoogleAuthStatus, getGoogleOAuthConfig, isGoogleOAuthConfigured} from '../../../services/google_oauth.mjs';
+import {DEFAULT_FOLLOW_UP_BUSINESS_DAYS} from '../domain/follow_up.js';
 import {normalizeGoogleOAuthSetupDto, normalizeProfileSetupDto} from '../validation/contracts.js';
 import frontendAssetService from '../services/frontend_asset_service.js';
 import type {AppConfig} from '../types/config.js';
@@ -47,6 +48,7 @@ export default function registerSetupRoutes(app: Application, dependencies: any)
 		return renderProfilePage({
 			...getSetupViewModel(config, req, notice),
 			anthropic: config.anthropic ?? {},
+			followUpReminder: config.followUpReminder ?? {businessDays: DEFAULT_FOLLOW_UP_BUSINESS_DAYS},
 		});
 	}
 
@@ -59,6 +61,7 @@ export default function registerSetupRoutes(app: Application, dependencies: any)
 			const profile = normalizeProfileSetupDto(req.body, getDefaultRedirectUri(req), config.anthropic ?? {});
 			Object.assign(getGoogleOAuthConfig(config), profile.googleOAuth);
 			config.anthropic = profile.anthropic;
+			config.followUpReminder = profile.followUpReminder;
 			await saveConfig();
 			res.send(renderProfile(req, {kind: 'success', text: 'Profile settings saved.'}));
 		} catch (error) {

@@ -1,6 +1,6 @@
 import type { Messenger, MsgHandle } from './messenger_shim.js';
 import { filterSelectableLabels } from './thread_action_controller.js';
-import type { GroupingRulesConfig, ThreadGroup, ThreadOpenPayload, ThreadRowItem } from './thread_grouping.js';
+import type { GroupingRulesConfig, NoReplyNeededPayload, ThreadGroup, ThreadOpenPayload, ThreadRowItem } from './thread_grouping.js';
 import type { HideUntilValue } from './api.js';
 import type { GroupingRulesDebugIsland } from './grouping_rules_debug_island.js';
 import type { SenderRuleIsland } from './sender_rule_island.js';
@@ -70,6 +70,7 @@ interface FrontendApi {
 		onArchive: (id: string) => void;
 		onDelete: (id: string) => void;
 		onMarkSpam: (id: string) => void;
+		onNoReplyNeeded: (payload: NoReplyNeededPayload) => void;
 		onOpenLaterPicker: (payload: LaterPickerPayload) => void;
 		onOpenLabelPicker: (payload: LaterPickerPayload) => void;
 		onOpenThread: (payload: ThreadOpenPayload) => void;
@@ -106,6 +107,7 @@ export function createIslandManager({
 	onArchiveThread,
 	onDeleteThread,
 	onMarkThreadAsSpam,
+	onNoReplyNeeded,
 	onOpenLaterPickerForThread,
 	onOpenLabelPickerForThread,
 	onOpenThread,
@@ -142,6 +144,7 @@ export function createIslandManager({
 	onArchiveThread(threadId: string): void;
 	onDeleteThread(threadId: string): void;
 	onMarkThreadAsSpam(threadId: string): void;
+	onNoReplyNeeded(payload: NoReplyNeededPayload): void;
 	onOpenLaterPickerForThread(payload: LaterPickerPayload): void;
 	onOpenLabelPickerForThread(payload: LaterPickerPayload): void;
 	onOpenThread(payload: ThreadOpenPayload): void;
@@ -344,6 +347,7 @@ export function createIslandManager({
 			onArchive: onArchiveThread,
 			onDelete: onDeleteThread,
 			onMarkSpam: onMarkThreadAsSpam,
+			onNoReplyNeeded: onNoReplyNeeded,
 			onOpenLaterPicker: onOpenLaterPickerForThread,
 			onOpenLabelPicker: onOpenLabelPickerForThread,
 			onOpenThread: onOpenThread,

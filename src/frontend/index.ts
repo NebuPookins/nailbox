@@ -12,7 +12,7 @@ import { mountThreadViewerIsland } from './thread_viewer_island.js';
 import type { ThreadViewerAdapter } from './thread_viewer_island.js';
 import type { RenderMode, SenderRenderModes, TrustedImageSenders } from '../server/types/config.js';
 import type { Notify } from './island_manager.js';
-import type { GroupingRulesConfig, ThreadGroup, ThreadOpenPayload, ThreadRowItem } from './thread_grouping.js';
+import type { GroupingRulesConfig, NoReplyNeededPayload, ThreadGroup, ThreadOpenPayload, ThreadRowItem } from './thread_grouping.js';
 import type { GroupingRulesDebugIsland } from './grouping_rules_debug_island.js';
 
 export function mountGroupingRulesSettings({ container, onSaved }: {
@@ -117,6 +117,7 @@ interface FrontendApi {
 		onDelete: (threadId: string) => void;
 		onEditBundle: (bundleId: string, threadIds: string[], mergeBundleIds: string[]) => void;
 		onMarkSpam: (threadId: string) => void;
+		onNoReplyNeeded: (payload: NoReplyNeededPayload) => void;
 		onOpenLabelPicker: (payload: { threadId: string; subject: string }) => void;
 		onOpenLabelPickerForBundle: (payload: { bundleId: string }) => void;
 		onOpenLaterPicker: (payload: { threadId: string; subject: string }) => void;
@@ -135,6 +136,7 @@ interface FrontendApi {
 		onArchiveThread: (opts: { threadId: string | null; hideModal: () => void }) => Promise<void>;
 		onDeleteThread: (opts: { threadId: string | null; hideModal: () => void }) => Promise<void>;
 		onMarkThreadAsSpam: (opts: { threadId: string | null; hideModal: () => void }) => Promise<void>;
+		onNotARealReply: (opts: { threadId: string | null; hideModal: () => void }) => Promise<void>;
 		onDownloadAttachment: (opts: { messageId: string; attachmentId: string; attachmentName: string }) => Promise<void>;
 		onOpenLabelPicker: (opts: { threadId: string | null; subject: string; hideThreadViewer: () => void }) => void;
 		onOpenLaterPicker: (opts: { threadId: string | null; subject: string; hideModal: () => void }) => void;
@@ -150,6 +152,7 @@ interface FrontendApi {
 	}): {
 		clear(): void;
 		getThreadId(): string | null;
+		isInInbox(): boolean;
 		open(threadSummary: Partial<ThreadOpenPayload>): ThreadViewerAdapter;
 	};
 }

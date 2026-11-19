@@ -49,6 +49,11 @@ test('getMostRelevantThreads tolerates repository threads and returns formatted 
 			id: () => 'thread-1',
 			snippet: () => 'Hello',
 			messages: () => [{
+				id: () => 'm1',
+				labelIds: () => ['INBOX'],
+				timestamp: () => 10,
+				sender: () => ({name: 'Alice', email: 'alice@example.com'}),
+				addressees: () => [{name: 'Bob', email: 'bob@example.com'}],
 				getReadTimeSeconds: () => 30,
 				getInternalDate: () => '10',
 			}],
@@ -215,6 +220,7 @@ test('getMostRelevantThreads applies the current hideUntils on every call', asyn
 		labelIds: ['INBOX'],
 		totalTimeToReadSeconds: 0,
 		recentMessageReadTimeSeconds: 0,
+		followUpFacts: null,
 	};
 	const threadService = createThreadService({threadRepository: {listThreadSummaries: async () => [fields]}});
 

@@ -1,5 +1,8 @@
+import {uniqBy} from '../../../helpers/arrays.js';
 import {mapWithConcurrency} from '../../../helpers/map_with_concurrency.js';
 import {removeThreadFromBundle} from '../../../models/bundle.js';
+import {hasMyMessageLabels} from '../domain/follow_up.js';
+import type {FollowUpRepository} from '../repositories/follow_up_repository.js';
 import {isInInbox} from '../validation/contracts.js';
 import type {ThreadRepository} from '../types/thread.js';
 
@@ -35,11 +38,12 @@ async function* gmailPages(gmailRequest: any, path: string, query: Record<string
 	} while (pageToken);
 }
 
-// Lists every thread under a label. threads.list costs 5 quota units per
-// page, far cheaper than fetching each thread.
-async function listThreadsByLabel(gmailRequest: any, labelId: string): Promise<ThreadListing[]> {
+// Lists every thread under a label, optionally narrowed by a Gmail search
+// query. threads.list costs 5 quota units per page, far cheaper than fetching
+// each thread.
+async function listThreadsByLabel(gmailRequest: any, labelId: string, searchQuery?: string): Promise<ThreadListing[]> {
 	const threads: ThreadListing[] = [];
-	for await (const page of gmailPages(gmailRequest, '/threads', {labelIds: [labelId]})) {
+	for await (const page of gmailPages(gmailRequest, '/threads', {labelIds: [labelId], ...(searchQuery ? {q: searchQuery} : {})})) {
 		for (const thread of page.threads ?? []) {
 			threads.push({id: thread.id, historyId: thread.historyId});
 		}
@@ -118,15 +122,24 @@ function retryDelayMs(failures: number): number {
 
 const HISTORY_MESSAGE_KEYS = ['messagesAdded', 'messagesDeleted', 'labelsAdded', 'labelsRemoved'];
 
-// Returns every thread touched since startHistoryId, with its messages'
-// current labels where Gmail reports them, plus the mailbox historyId to
+/**
+ * Whether a message (as Gmail lists it, with its labels) makes its thread
+ * worth caching: it is in the inbox, or I sent it, so the follow-up reminder
+ * may need the thread.
+ */
+function isWorthCaching(message: {labelIds?: unknown}): boolean {
+	return isInInbox(message) || (Array.isArray(message.labelIds) && hasMyMessageLabels(message.labelIds));
+}
+
+// Returns every thread touched since startHistoryId, with whether any of its
+// changed messages is worth caching (where Gmail reports labels), plus the mailbox historyId to
 // resume from. users.history.list costs 2 quota units per page. Returns null
 // when Gmail no longer has history that far back (HTTP 404).
 async function listThreadChangesSince(gmailRequest: any, startHistoryId: string): Promise<{
 	historyId: string;
 	threads: Map<string, boolean>;
 } | null> {
-	// threadId -> whether any changed message is labeled INBOX.
+	// threadId -> whether any changed message is worth caching.
 	const threads = new Map<string, boolean>();
 	let historyId = startHistoryId;
 	try {
@@ -134,7 +147,7 @@ async function listThreadChangesSince(gmailRequest: any, startHistoryId: string)
 			for (const record of page.history ?? []) {
 				for (const key of HISTORY_MESSAGE_KEYS) {
 					for (const {message} of record[key] ?? []) {
-						threads.set(message.threadId, Boolean(threads.get(message.threadId)) || isInInbox(message));
+						threads.set(message.threadId, Boolean(threads.get(message.threadId)) || isWorthCaching(message));
 					}
 				}
 			}
@@ -149,17 +162,25 @@ async function listThreadChangesSince(gmailRequest: any, startHistoryId: string)
 	return {historyId, threads};
 }
 
-// Compares the full INBOX listing against the cache: returns inbox threads
-// that are uncached or whose historyId moved on, plus cached threads no
-// longer in the inbox (archived, trashed or relabeled, possibly from another
-// client), which a re-fetch evicts.
+// Compares the full INBOX listing, plus threads with mail I sent since
+// follow-up tracking started, against the cache: returns those that are
+// uncached or whose historyId moved on, plus cached threads in neither
+// (archived, trashed or relabeled, possibly from another client), which a
+// re-fetch evicts unless they are awaiting a reply.
 async function findThreadsOutOfSyncWithInbox(
 	gmailRequest: any,
 	threadRepository: Pick<ThreadRepository, 'readHistoryId'>,
 	cachedThreadIdSet: Set<string>,
+	followUpTrackingSince: number,
 ): Promise<string[]> {
-	const inboxThreads = await listThreadsByLabel(gmailRequest, 'INBOX');
-	const inboxThreadNeedsRefresh = await mapWithConcurrency(inboxThreads, MAX_CONCURRENT_HISTORY_ID_READS, async (thread) => {
+	const [inboxThreads, sentThreads] = await Promise.all([
+		listThreadsByLabel(gmailRequest, 'INBOX'),
+		Number.isFinite(followUpTrackingSince)
+			? listThreadsByLabel(gmailRequest, 'SENT', `after:${Math.floor(followUpTrackingSince / 1000)}`)
+			: [],
+	]);
+	const listedThreads = uniqBy([...inboxThreads, ...sentThreads], (thread) => thread.id);
+	const listedThreadNeedsRefresh = await mapWithConcurrency(listedThreads, MAX_CONCURRENT_HISTORY_ID_READS, async (thread) => {
 		if (!cachedThreadIdSet.has(thread.id) || !thread.historyId) {
 			return true;
 		}
@@ -170,12 +191,12 @@ async function findThreadsOutOfSyncWithInbox(
 			return true;
 		}
 	});
-	const changedInboxThreadIds = inboxThreads
-		.filter((_thread, index) => inboxThreadNeedsRefresh[index])
+	const changedThreadIds = listedThreads
+		.filter((_thread, index) => listedThreadNeedsRefresh[index])
 		.map((thread) => thread.id);
-	const inboxThreadIdSet = new Set(inboxThreads.map((thread) => thread.id));
-	const staleCachedThreadIds = [...cachedThreadIdSet].filter((threadId) => !inboxThreadIdSet.has(threadId));
-	return [...changedInboxThreadIds, ...staleCachedThreadIds];
+	const listedThreadIdSet = new Set(listedThreads.map((thread) => thread.id));
+	const staleCachedThreadIds = [...cachedThreadIdSet].filter((threadId) => !listedThreadIdSet.has(threadId));
+	return [...changedThreadIds, ...staleCachedThreadIds];
 }
 
 export async function syncRecentThreadsFromGmail({
@@ -185,6 +206,7 @@ export async function syncRecentThreadsFromGmail({
 	threadService,
 	bundles,
 	syncState,
+	followUpTrackingSince = Number.POSITIVE_INFINITY,
 	now = Date.now,
 }: {
 	gmailRequest: any;
@@ -194,6 +216,8 @@ export async function syncRecentThreadsFromGmail({
 	bundles?: any;
 	// Shared by every caller, so all syncs resume from one history checkpoint.
 	syncState: GmailSyncState;
+	/** Epoch ms follow-up tracking started; mail I sent earlier isn't looked for. */
+	followUpTrackingSince?: number;
 	now?: () => number;
 }) {
 	const [cachedThreadIds, changes] = await Promise.all([
@@ -204,9 +228,9 @@ export async function syncRecentThreadsFromGmail({
 	let foundThreadIds: string[];
 	if (changes) {
 		// Only threads the local cache cares about: already cached, or with a
-		// message now in the inbox.
+		// message now in the inbox or sent by me.
 		foundThreadIds = [...changes.threads]
-			.filter(([threadId, inInbox]) => inInbox || cachedThreadIdSet.has(threadId))
+			.filter(([threadId, worthCaching]) => worthCaching || cachedThreadIdSet.has(threadId))
 			.map(([threadId]) => threadId);
 		syncState.historyId = changes.historyId;
 	} else {
@@ -214,7 +238,7 @@ export async function syncRecentThreadsFromGmail({
 		// checkpoint is taken first so changes made during the listing are
 		// still picked up by the next sync.
 		const profile = await gmailRequest({path: '/profile'});
-		foundThreadIds = await findThreadsOutOfSyncWithInbox(gmailRequest, threadRepository, cachedThreadIdSet);
+		foundThreadIds = await findThreadsOutOfSyncWithInbox(gmailRequest, threadRepository, cachedThreadIdSet, followUpTrackingSince);
 		syncState.historyId = profile.historyId;
 	}
 	const startedAt = now();
@@ -289,12 +313,15 @@ type SyncResult = Awaited<ReturnType<typeof syncRecentThreadsFromGmail>>;
 // every caller arriving meanwhile shares that single follow-up.
 export function createGmailSyncer({
 	bundles,
+	followUps,
 	lastRefresheds,
 	stateRepository,
 	threadRepository,
 	threadService,
 }: {
 	bundles?: any;
+	/** Without it, mail I send isn't looked for in a full reconciliation. */
+	followUps?: Pick<FollowUpRepository, 'read'>;
 	lastRefresheds: any;
 	stateRepository: GmailSyncStateRepository;
 	threadRepository: Pick<ThreadRepository, 'deleteThread' | 'listThreadIds' | 'readDeletionCount' | 'readHistoryId' | 'readThreadJson'>;
@@ -313,6 +340,7 @@ export function createGmailSyncer({
 			threadService,
 			bundles,
 			syncState,
+			followUpTrackingSince: followUps?.read().trackingSince,
 		});
 		await stateRepository.save(syncState);
 		return result;

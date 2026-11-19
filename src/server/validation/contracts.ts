@@ -1,6 +1,7 @@
 import type {GroupingCondition, GroupingRule, GroupingRulesConfig} from '../types/grouping_rules.js';
-import {ANTHROPIC_MODELS, RENDER_MODES, senderKeyFor, type AnthropicConfig, type AppConfig, type GoogleOAuthSetupDto, type ProfileSetupDto, type RenderMode, type SenderRenderModeDto, type SenderRenderModes, type TrustedImageSenderDto, type TrustedImageSenders} from '../types/config.js';
+import {ANTHROPIC_MODELS, MAX_FOLLOW_UP_BUSINESS_DAYS, RENDER_MODES, senderKeyFor, type AnthropicConfig, type AppConfig, type FollowUpReminderConfig, type GoogleOAuthSetupDto, type ProfileSetupDto, type RenderMode, type SenderRenderModeDto, type SenderRenderModes, type TrustedImageSenderDto, type TrustedImageSenders} from '../types/config.js';
 import type {GoogleOAuthConfig, GmailMoveThreadDto, GmailSendMessageDto, Rfc2822RequestDto} from '../types/auth.js';
+import {emptyFollowUpState, type FollowUpState} from '../domain/follow_up.js';
 import type {
 	PersistedMessage,
 	PersistedThread,
@@ -215,6 +216,15 @@ export function normalizeAnthropicConfig(value: unknown): AnthropicConfig {
 	};
 }
 
+export function normalizeFollowUpReminderConfig(value: unknown): FollowUpReminderConfig {
+	assertObject(value, 'followUpReminder');
+	const businessDays = value['businessDays'];
+	if (typeof businessDays !== 'number' || !Number.isInteger(businessDays) || businessDays < 1 || businessDays > MAX_FOLLOW_UP_BUSINESS_DAYS) {
+		throw makeValidationError(`followUpReminder.businessDays must be a whole number from 1 to ${MAX_FOLLOW_UP_BUSINESS_DAYS}`);
+	}
+	return {businessDays};
+}
+
 export function normalizeAppConfig(value: unknown): AppConfig {
 	if (value === undefined || value === null) {
 		return {
@@ -238,6 +248,9 @@ export function normalizeAppConfig(value: unknown): AppConfig {
 		trustedImageSenders: normalizeTrustedImageSenders(value['trustedImageSenders']),
 		anthropic: normalizeAnthropicConfig(value['anthropic']),
 	};
+	if (value['followUpReminder'] !== undefined && value['followUpReminder'] !== null) {
+		result.followUpReminder = normalizeFollowUpReminderConfig(value['followUpReminder']);
+	}
 	if (rawPort !== undefined) {
 		result.port = rawPort as number;
 	}
@@ -257,7 +270,11 @@ export function normalizeProfileSetupDto(value: unknown, defaultRedirectUri: unk
 		apiKey: typeof rawKey === 'string' && rawKey.trim() ? rawKey : existingAnthropic.apiKey,
 		model: rawModel === undefined || rawModel === null || rawModel === '' ? existingAnthropic.model ?? ANTHROPIC_MODELS[0] : rawModel,
 	});
-	return {googleOAuth, anthropic};
+	const rawBusinessDays = value['followUpBusinessDays'];
+	const followUpReminder = normalizeFollowUpReminderConfig({
+		businessDays: typeof rawBusinessDays === 'string' && rawBusinessDays.trim() !== '' ? Number(rawBusinessDays) : rawBusinessDays,
+	});
+	return {googleOAuth, anthropic, followUpReminder};
 }
 
 export function normalizeGoogleOAuthSetupDto(value: unknown, defaultRedirectUri: unknown): GoogleOAuthSetupDto {
@@ -358,6 +375,10 @@ export function normalizeThreadSummaryDto(value: unknown): ThreadSummaryDto {
 	assertNumber(totalTimeToReadSeconds, 'threadSummary.totalTimeToReadSeconds');
 	const recentMessageReadTimeSeconds = value['recentMessageReadTimeSeconds'];
 	assertNumber(recentMessageReadTimeSeconds, 'threadSummary.recentMessageReadTimeSeconds');
+	const awaitingReply = value['awaitingReply'];
+	if (typeof awaitingReply !== 'boolean') {
+		throw makeValidationError('threadSummary.awaitingReply must be a boolean');
+	}
 	return {
 		type: 'thread' as const,
 		threadId,
@@ -372,7 +393,34 @@ export function normalizeThreadSummaryDto(value: unknown): ThreadSummaryDto {
 		isWhenIHaveTime,
 		totalTimeToReadSeconds,
 		recentMessageReadTimeSeconds,
+		awaitingReply,
 	};
+}
+
+/**
+ * Reads data/followUps.json. A missing file, or one without trackingSince,
+ * starts tracking at `now`.
+ */
+export function normalizeFollowUpState(value: unknown, now: number): FollowUpState {
+	if (value === undefined || value === null || (typeof value === 'object' && !('trackingSince' in value))) {
+		return emptyFollowUpState(now);
+	}
+	assertObject(value, 'followUps');
+	const trackingSince = value['trackingSince'];
+	assertNumber(trackingSince, 'followUps.trackingSince');
+	const rawNoReplyNeeded = value['noReplyNeeded'] ?? {};
+	assertObject(rawNoReplyNeeded, 'followUps.noReplyNeeded');
+	const noReplyNeeded = Object.fromEntries(Object.entries(rawNoReplyNeeded).map(([threadId, messageId]): [string, string] => {
+		assertString(messageId, `followUps.noReplyNeeded.${threadId}`);
+		return [threadId, messageId];
+	}));
+	const rawNotRealReplies = value['notRealReplies'] ?? {};
+	assertObject(rawNotRealReplies, 'followUps.notRealReplies');
+	const notRealReplies = Object.fromEntries(Object.entries(rawNotRealReplies).map(([threadId, messageIds]): [string, string[]] => {
+		assertStringArray(messageIds, `followUps.notRealReplies.${threadId}`);
+		return [threadId, messageIds];
+	}));
+	return {trackingSince, noReplyNeeded, notRealReplies};
 }
 
 export function normalizeThreadMessageDto(value: unknown): ThreadMessageDto {
@@ -463,6 +511,17 @@ export function normalizeHideUntilDto(value: unknown): HideUntilDto {
 		default:
 			throw makeValidationError('hideUntil.type is invalid');
 	}
+}
+
+/** The body of POST /api/threads/:threadId/not-a-real-reply/undo. */
+export function normalizeMessageIdsDto(value: unknown): {messageIds: string[]} {
+	assertObject(value, 'messageIds');
+	const messageIds = value['messageIds'];
+	assertStringArray(messageIds, 'messageIds.messageIds');
+	if (messageIds.length === 0) {
+		throw makeValidationError('messageIds.messageIds must not be empty');
+	}
+	return {messageIds};
 }
 
 export function normalizeGmailMoveThreadDto(value: unknown): GmailMoveThreadDto {

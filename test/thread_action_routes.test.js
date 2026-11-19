@@ -37,6 +37,13 @@ function createFakeResponse() {
 	};
 }
 
+/** A thread service for threads nobody is waiting on a reply to. */
+const NOT_AWAITING_REPLY = {
+	async isThreadAwaitingReply() {
+		return false;
+	},
+};
+
 function findPostHandler(app, patternText) {
 	const route = app.routes.find((entry) => (
 		entry.method === 'POST' &&
@@ -51,6 +58,7 @@ test('thread trash route deletes cached thread after Gmail accepts the request',
 	const app = createFakeApp();
 	let deletedThreadId = null;
 	registerThreadActionRoutes(app, {
+		threadService: NOT_AWAITING_REPLY,
 		lastRefresheds: {},
 		logger: { error() {}, info() {}, warn() {} },
 		threadRepository: {
@@ -81,6 +89,7 @@ test('thread trash route deletes cached thread after Gmail accepts the request',
 test('thread archive route fails if cached thread deletion fails', async () => {
 	const app = createFakeApp();
 	registerThreadActionRoutes(app, {
+		threadService: NOT_AWAITING_REPLY,
 		lastRefresheds: {},
 		logger: { error() {}, info() {}, warn() {} },
 		threadRepository: {
@@ -113,6 +122,7 @@ test('thread trash route updates bundle membership when deleting one bundled thr
 	const bundleUpdates = [];
 	let saveCalls = 0;
 	registerThreadActionRoutes(app, {
+		threadService: NOT_AWAITING_REPLY,
 		bundles: {
 			getBundleForThread(threadId) {
 				assert.equal(threadId, 'abc123');
@@ -161,6 +171,7 @@ test('thread trash route deletes the bundle when deleting leaves fewer than two 
 	const deletedBundles = [];
 	let saveCalls = 0;
 	registerThreadActionRoutes(app, {
+		threadService: NOT_AWAITING_REPLY,
 		bundles: {
 			getBundleForThread(threadId) {
 				assert.equal(threadId, 'abc123');
@@ -205,6 +216,7 @@ test('thread spam route labels the thread as spam and deletes the cached thread'
 	const app = createFakeApp();
 	let deletedThreadId = null;
 	registerThreadActionRoutes(app, {
+		threadService: NOT_AWAITING_REPLY,
 		lastRefresheds: {},
 		logger: { error() {}, info() {}, warn() {} },
 		threadRepository: {
@@ -239,6 +251,7 @@ test('thread spam route labels the thread as spam and deletes the cached thread'
 test('thread spam route fails if cached thread deletion fails', async () => {
 	const app = createFakeApp();
 	registerThreadActionRoutes(app, {
+		threadService: NOT_AWAITING_REPLY,
 		lastRefresheds: {},
 		logger: { error() {}, info() {}, warn() {} },
 		threadRepository: {
@@ -264,6 +277,7 @@ test('thread spam route updates bundle membership when reporting one bundled thr
 	const bundleUpdates = [];
 	let saveCalls = 0;
 	registerThreadActionRoutes(app, {
+		threadService: NOT_AWAITING_REPLY,
 		bundles: {
 			getBundleForThread(threadId) {
 				assert.equal(threadId, 'abc123');
@@ -311,6 +325,7 @@ test('thread move route applies the label, drops INBOX and UNREAD, and deletes t
 	const app = createFakeApp();
 	let deletedThreadId = null;
 	registerThreadActionRoutes(app, {
+		threadService: NOT_AWAITING_REPLY,
 		lastRefresheds: {},
 		logger: { error() {}, info() {}, warn() {} },
 		threadRepository: {
@@ -346,6 +361,7 @@ test('thread move route rejects an invalid body without calling Gmail', async ()
 	const app = createFakeApp();
 	let gmailCalled = false;
 	registerThreadActionRoutes(app, {
+		threadService: NOT_AWAITING_REPLY,
 		lastRefresheds: {},
 		logger: { error() {}, info() {}, warn() {} },
 		threadRepository: {
@@ -372,6 +388,7 @@ test('thread archive route tells clients the thread list changed once the thread
 	const app = createFakeApp();
 	const notifications = [];
 	registerThreadActionRoutes(app, {
+		threadService: NOT_AWAITING_REPLY,
 		lastRefresheds: {},
 		logger: { error() {}, info() {}, warn() {} },
 		notifyThreadsChanged(reason) {
@@ -397,6 +414,7 @@ test('thread archive route does not announce a change when the cached thread sur
 	const app = createFakeApp();
 	const notifications = [];
 	registerThreadActionRoutes(app, {
+		threadService: NOT_AWAITING_REPLY,
 		lastRefresheds: {},
 		logger: { error() {}, info() {}, warn() {} },
 		notifyThreadsChanged(reason) {

@@ -420,6 +420,15 @@ export class Message {
 		return this.emailAddresses(isHeaderNamed('To'));
 	}
 
+	/**
+	 * @return everyone this message was addressed to: its To, Cc and Bcc (the
+	 * sender's own copy of a message keeps its Bcc header).
+	 */
+	addressees(): EmailAddress[] {
+		const addresseeHeaders = ['To', 'Cc', 'Bcc'].map(isHeaderNamed);
+		return this.emailAddresses(header => addresseeHeaders.some(isAddresseeHeader => isAddresseeHeader(header)));
+	}
+
 	/** All of this message's headers, in the order they appear (Gmail's own are topmost). */
 	headers(): GmailHeader[] {
 		return this._data.payload.headers;

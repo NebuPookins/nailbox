@@ -1,6 +1,7 @@
 import { AppApi, JsonValue, Result } from "./api.js";
 import type { Messenger, MsgHandle, AnnouncementAction } from "./messenger_shim.js";
 import type { RemovalTarget } from "./thread_list_state.js";
+import type { NoReplyNeededPayload } from "./thread_grouping.js";
 
 interface Label {
 	id: string;
@@ -48,7 +49,7 @@ function reportFailedRequest(actionMessenger: MsgHandle, error: Error): ActionRe
  * promise (a network failure never reaches the Result path) into a failed
  * Result so callers have a single failure branch to handle.
  */
-async function attemptRequest(request: () => Promise<Result<JsonValue>>): Promise<Result<JsonValue>> {
+async function attemptRequest<T>(request: () => Promise<Result<T>>): Promise<Result<T>> {
 	try {
 		return await request();
 	} catch (error) {
@@ -84,18 +85,18 @@ export function createThreadActionController({
 	appApi: AppApi
 	messengerGetter: () => Messenger;
 	/** Wraps a request that removes a row so the row can vanish immediately and come back if the request fails. */
-	withRemoval?: (target: RemovalTarget, request: () => Promise<Result<JsonValue>>) => Promise<Result<JsonValue>>;
+	withRemoval?: <T>(target: RemovalTarget, request: () => Promise<Result<T>>) => Promise<Result<T>>;
 }) {
-	async function runRemoval(
+	async function runRemoval<T>(
 		target: RemovalTarget,
-		request: () => Promise<Result<JsonValue>>,
-	): Promise<Result<JsonValue>> {
+		request: () => Promise<Result<T>>,
+	): Promise<Result<T>> {
 		return withRemoval
 			? withRemoval(target, () => attemptRequest(request))
 			: attemptRequest(request);
 	}
 
-	async function runThreadAction({
+	async function runThreadAction<T>({
 		threadId,
 		startMessage,
 		successMessage,
@@ -103,20 +104,30 @@ export function createThreadActionController({
 		undoRequest,
 		undoStartMessage,
 		undoSuccessMessage,
+		removesRow = true,
 	}: {
 		threadId: string;
 		startMessage: string;
 		successMessage: string;
-		request: () => Promise<Result<JsonValue>>;
-		undoRequest?: () => Promise<Result<JsonValue>>;
+		request: () => Promise<Result<T>>;
+		/** Gets what the request returned, so undo can use it. */
+		undoRequest?: (value: T) => Promise<Result<JsonValue>>;
 		undoStartMessage?: string;
 		undoSuccessMessage?: string;
+		/**
+		 * Whether the action takes the thread out of the list. If not (the
+		 * thread may stay in some group), the list is left to the refresh the
+		 * server triggers.
+		 */
+		removesRow?: boolean;
 	}): Promise<ActionResult> {
 		const actionMessenger = messengerGetter().info(startMessage);
 		if (!threadId) {
 			return reportMissingThreadId(actionMessenger);
 		}
-		const result = await runRemoval({ kind: 'thread', threadId }, request);
+		const result: Result<T> = removesRow
+			? await runRemoval({ kind: 'thread', threadId }, request)
+			: await attemptRequest(request);
 		if (!result.ok) {
 			return reportFailedRequest(actionMessenger, result.error);
 		}
@@ -124,7 +135,7 @@ export function createThreadActionController({
 			label: 'Undo',
 			onClick: async () => {
 				actionMessenger.update({ type: 'info', message: undoStartMessage || 'Undoing...' });
-				const undoResult = await attemptRequest(undoRequest);
+				const undoResult = await attemptRequest(() => undoRequest(result.value));
 				if (!undoResult.ok) {
 					actionMessenger.update({ type: 'error', message: undoResult.error.message || 'Undo failed.' });
 				} else {
@@ -259,6 +270,36 @@ export function createThreadActionController({
 						},
 					};
 				},
+			});
+		},
+		/** Stops the follow-up reminder for my latest message in the thread; Undo turns it back on. */
+		markNoReplyNeeded({ threadId, inInbox }: NoReplyNeededPayload) {
+			return runThreadAction({
+				threadId,
+				startMessage: `Marking thread ${threadId} as needing no reply...`,
+				successMessage: `Stopped waiting for a reply in thread ${threadId}.`,
+				request: () => appApi.markNoReplyNeeded(threadId),
+				undoRequest: () => appApi.unmarkNoReplyNeeded(threadId),
+				undoStartMessage: `Waiting for a reply in thread ${threadId} again...`,
+				undoSuccessMessage: `Waiting for a reply in thread ${threadId} again.`,
+				removesRow: !inInbox,
+			});
+		},
+		/**
+		 * Makes the replies to my latest message (e.g. an autoreply) stop
+		 * counting, so the thread waits for a reply again; Undo makes them count.
+		 */
+		markNotARealReply(threadId: string) {
+			return runThreadAction({
+				threadId,
+				startMessage: `Marking the reply in thread ${threadId} as not a real reply...`,
+				successMessage: `Waiting for a real reply in thread ${threadId}.`,
+				request: () => appApi.markNotARealReply(threadId),
+				undoRequest: ({ messageIds }) => appApi.unmarkNotARealReply(threadId, messageIds),
+				undoStartMessage: `Counting the reply in thread ${threadId} again...`,
+				undoSuccessMessage: `The reply in thread ${threadId} counts again.`,
+				// Usually hides the thread until the reminder fires; a refetch brings it back if it was already raised.
+				removesRow: true,
 			});
 		},
 		moveThreadToLabel(threadId: string, labelId: string) {

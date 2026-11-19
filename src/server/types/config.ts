@@ -33,6 +33,13 @@ export interface SenderRenderModeDto {
 	mode: RenderMode;
 }
 
+export const MAX_FOLLOW_UP_BUSINESS_DAYS = 365;
+
+export interface FollowUpReminderConfig {
+	/** Business days without a reply after which a thread I wrote in is raised. */
+	businessDays: number;
+}
+
 export interface AppConfig {
 	port?: number;
 	clientId?: string;
@@ -41,6 +48,7 @@ export interface AppConfig {
 	senderRenderModes?: SenderRenderModes;
 	trustedImageSenders?: TrustedImageSenders;
 	anthropic?: AnthropicConfig;
+	followUpReminder?: FollowUpReminderConfig;
 }
 
 export interface GoogleOAuthSetupDto {
@@ -52,6 +60,7 @@ export interface GoogleOAuthSetupDto {
 export interface ProfileSetupDto {
 	googleOAuth: GoogleOAuthSetupDto;
 	anthropic: AnthropicConfig;
+	followUpReminder: FollowUpReminderConfig;
 }
 
 export interface ConfigRepository {

@@ -84,3 +84,36 @@ test('update bundle rejects duplicate thread IDs', async () => {
 	assert.equal(res.statusCode, 400);
 	assert.deepEqual(res.body, {humanErrorMessage: 'threadIds must not contain duplicates.'});
 });
+
+test('Archive all only archives the bundle members in the inbox', async () => {
+	const app = createFakeApp();
+	const modifiedPaths = [];
+	const deletedThreadIds = [];
+	const bundleData = {bundleId: 'bundle-1', threadIds: ['one', 'two', 'three']};
+	registerBundleRoutes(app, {
+		bundles: {
+			getBundle: () => bundleData,
+			getBundleForThread: (threadId) => (bundleData.threadIds.includes(threadId) ? bundleData : null),
+			updateBundle: (_bundleId, threadIds) => { bundleData.threadIds = threadIds; },
+			deleteBundle: () => { bundleData.threadIds = []; },
+			save: async () => {},
+		},
+		logger: {error() {}, info() {}},
+		threadRepository: {
+			// "two" is only listed because it is awaiting a reply.
+			readSummary: async (threadId) => ({labelIds: threadId === 'two' ? ['SENT'] : ['INBOX']}),
+			deleteThread: async (threadId) => { deletedThreadIds.push(threadId); return true; },
+		},
+		threadService: {isThreadAwaitingReply: async () => false},
+		async withGmailApi(_res, callback) {
+			return callback(async ({path}) => { modifiedPaths.push(path); return {}; });
+		},
+	});
+	const res = createFakeResponse();
+
+	await findHandler(app, 'POST', '/api/bundles/:bundleId/archive')({params: {bundleId: 'bundle-1'}}, res);
+
+	assert.equal(res.statusCode, 200);
+	assert.deepEqual(modifiedPaths.sort(), ['/threads/one/modify', '/threads/three/modify']);
+	assert.deepEqual(deletedThreadIds.sort(), ['one', 'three']);
+});

@@ -2,8 +2,8 @@ import util from 'util';
 
 import type {Application, Request, Response} from 'express';
 
-import {removeThreadFromBundle} from '../../../models/bundle.js';
 import {refreshSingleThreadFromGmail} from '../services/gmail_sync_service.js';
+import {settleThreadAfterLeavingInbox} from '../services/inbox_removal.js';
 import {
 	normalizeGmailMoveThreadDto,
 	normalizeGmailSendMessageDto,
@@ -24,26 +24,33 @@ export default function registerThreadActionRoutes(app: Application, dependencie
 	} = dependencies;
 
 	/**
-	 * Runs a Gmail request that takes a thread out of the inbox, then drops the
-	 * thread from the local cache and from any bundle it belonged to. Responds
-	 * with Gmail's payload on success, or 500 if the cached copy survived.
+	 * Runs a Gmail request that takes a thread out of the inbox, then updates
+	 * the local cache (see settleThreadAfterLeavingInbox). Responds with
+	 * Gmail's payload on success, or 500 if the cache couldn't be updated.
 	 */
 	async function removeThreadFromInboxAndCache(
 		res: Response,
 		threadId: string,
 		gmailRequestOptions: {method: string; path: string; json?: unknown},
 	): Promise<void> {
-		const gmailResponse = await withGmailApi(res, async (gmailRequest: any) => {
-			return gmailRequest(gmailRequestOptions);
+		const outcome = await withGmailApi(res, async (gmailRequest: any) => {
+			const gmailResponse = await gmailRequest(gmailRequestOptions);
+			const isSuccessful = await settleThreadAfterLeavingInbox({
+				gmailRequest,
+				threadId,
+				bundles,
+				lastRefresheds,
+				threadRepository,
+				threadService,
+			});
+			return {gmailResponse, isSuccessful};
 		});
-		if (gmailResponse == null) {
+		if (outcome == null) {
 			return;
 		}
-		const isSuccessful = await threadRepository.deleteThread(threadId);
-		if (isSuccessful) {
-			await removeThreadFromBundle(bundles, threadId);
+		if (outcome.isSuccessful) {
 			notifyThreadsChanged?.('thread-removed');
-			res.status(200).send(gmailResponse);
+			res.status(200).send(outcome.gmailResponse);
 			return;
 		}
 		res.sendStatus(500);

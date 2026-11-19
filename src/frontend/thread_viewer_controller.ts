@@ -20,6 +20,8 @@ interface OpenThreadOptions extends Partial<ThreadOpenPayload> {
 	clearThreads(): void;
 	appendDeletedMessages(payload: { num: number; threadId: string }): void;
 	appendMessage(message: RenderedMessage): void;
+	/** What the loaded thread says about the follow-up reminder and the inbox. */
+	setFollowUp(followUp: { inInbox: boolean; replyMessageIds: string[] }): void;
 }
 
 interface ReplyAllOptions {
@@ -64,12 +66,15 @@ interface HandleKeydownOptions {
 	hideModal(): void;
 	isReplyFocused(): boolean;
 	threadId: string | null;
+	/** Delete is only offered for threads in the inbox, as its Undo puts the thread back there. */
+	inInbox: boolean;
 }
 
 interface ThreadActionController {
 	deleteThread(threadId: string): Promise<{ ok: boolean; reason?: string } | undefined>;
 	archiveThread(threadId: string): Promise<{ ok: boolean; reason?: string } | undefined>;
 	markThreadAsSpam(threadId: string): Promise<{ ok: boolean; reason?: string } | undefined>;
+	markNotARealReply(threadId: string): Promise<{ ok: boolean; reason?: string } | undefined>;
 }
 
 import { type Rfc2822Payload } from './api.js';
@@ -214,6 +219,7 @@ export function createThreadViewerController({
 				}
 				options.hideLoading();
 				options.clearThreads();
+				options.setFollowUp({ inInbox: threadData.inInbox, replyMessageIds: threadData.replyMessageIds });
 				var nonDeletedMessages = threadData.messages.filter(function(message) {
 					return !message.deleted;
 				});
@@ -295,6 +301,11 @@ export function createThreadViewerController({
 			'mark-spam-failed'
 		),
 
+		markCurrentThreadAsNotARealReply: runCurrentThreadAction(
+			(threadId) => threadActionController.markNotARealReply(threadId),
+			'not-a-real-reply-failed'
+		),
+
 		showLabelPicker(options: ShowLabelPickerOptions) {
 			return options.openLabelPicker();
 		},
@@ -319,7 +330,7 @@ export function createThreadViewerController({
 			if (options.isReplyFocused()) {
 				return;
 			}
-			if (options.event.key !== 'Delete') {
+			if (options.event.key !== 'Delete' || !options.inInbox) {
 				return;
 			}
 			await this.deleteCurrentThread({

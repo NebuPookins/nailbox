@@ -105,6 +105,7 @@ const threadSummarySchema = z.object({
 	visibility: visibilitySchema,
 	totalTimeToReadSeconds: z.number(),
 	recentMessageReadTimeSeconds: z.number(),
+	awaitingReply: z.boolean(),
 }).passthrough();
 
 const bundleSummarySchema = z.object({
@@ -120,6 +121,7 @@ const bundleSummarySchema = z.object({
 	memberThreads: z.array(threadSummarySchema).optional(),
 	totalTimeToReadSeconds: z.number(),
 	recentMessageReadTimeSeconds: z.number(),
+	awaitingReply: z.boolean(),
 }).passthrough();
 
 const threadRowItemSchema = z.union([threadSummarySchema, bundleSummarySchema]);
@@ -218,6 +220,13 @@ const threadMessageSchema = z.object({
 
 const threadDataResponseSchema = z.object({
 	messages: z.array(threadMessageSchema),
+	inInbox: z.boolean(),
+	/** Replies to my latest message that "Not a real reply" would make stop counting. */
+	replyMessageIds: z.array(z.string()),
+});
+
+const notARealReplyResponseSchema = z.object({
+	messageIds: z.array(z.string()),
 });
 
 export type TrustedImageSendersResponse = z.infer<typeof trustedImageSendersSchema>;
@@ -229,6 +238,7 @@ type AuthStatusResponse = z.infer<typeof authStatusResponseSchema>;
 type LabelsResponse = z.infer<typeof labelsResponseSchema>;
 type SendMessageResponse = z.infer<typeof sendMessageResponseSchema>;
 type SyncThreadsResponse = z.infer<typeof syncThreadsResponseSchema>;
+export type NotARealReplyResponse = z.infer<typeof notARealReplyResponseSchema>;
 export type ThreadDataResponse = z.infer<typeof threadDataResponseSchema>;
 export type EmailSummaryResponse = NonNullable<z.infer<typeof threadMessageSchema>['summary']>;
 
@@ -491,6 +501,35 @@ export function createAppApi() {
 		moveThreadToLabel(threadId: string, labelId: string): Promise<Result<JsonValue>> {
 			return request(`/api/threads/${threadId}/move`, {
 				body: JSON.stringify({labelId}),
+				method: 'POST',
+			});
+		},
+		/** Stops the follow-up reminder for my latest message in the thread. */
+		markNoReplyNeeded(threadId: string): Promise<Result<JsonValue>> {
+			return request(`/api/threads/${threadId}/no-reply-needed`, {
+				method: 'POST',
+			});
+		},
+		unmarkNoReplyNeeded(threadId: string): Promise<Result<JsonValue>> {
+			return request(`/api/threads/${threadId}/no-reply-needed/undo`, {
+				method: 'POST',
+			});
+		},
+		/** Makes the replies to my latest message stop counting; resolves to the ids of the messages ignored. */
+		markNotARealReply(threadId: string): Promise<Result<NotARealReplyResponse>> {
+			return request(`/api/threads/${threadId}/not-a-real-reply`, {
+				method: 'POST',
+			}).then(result => {
+				if (!result.ok) return result;
+				const parseResult = notARealReplyResponseSchema.safeParse(result.value);
+				return parseResult.success
+					? {ok: true, value: parseResult.data}
+					: {ok: false, error: new Error(parseResult.error.message)};
+			});
+		},
+		unmarkNotARealReply(threadId: string, messageIds: string[]): Promise<Result<JsonValue>> {
+			return request(`/api/threads/${threadId}/not-a-real-reply/undo`, {
+				body: JSON.stringify({messageIds}),
 				method: 'POST',
 			});
 		},

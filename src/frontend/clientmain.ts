@@ -103,6 +103,10 @@ document.addEventListener('DOMContentLoaded', function() {
 		return threadViewerIsland ? threadViewerIsland.getThreadId() : null;
 	}
 
+	function isThreadViewerThreadInInbox(): boolean {
+		return threadViewerIsland ? threadViewerIsland.isInInbox() : true;
+	}
+
 	function clearThreadViewerState(): void {
 		if (threadViewerIsland) {
 			threadViewerIsland.clear();
@@ -430,6 +434,7 @@ function renderSetupNeededState(message?: string): void {
 		onArchiveThread: function(threadId) { threadListController.archiveThread(threadId); },
 		onDeleteThread: function(threadId) { threadListController.deleteThread(threadId); },
 		onMarkThreadAsSpam: function(threadId) { threadListController.markThreadAsSpam(threadId); },
+		onNoReplyNeeded: function(payload) { threadListController.markNoReplyNeeded(payload); },
 		onOpenLaterPickerForThread: function(threadSummary) { threadListController.openLaterPicker(threadSummary); },
 		onOpenLabelPickerForThread: function(threadSummary) { threadListController.openLabelPicker(threadSummary); },
 		onOpenThread: function(threadSummary) { threadListController.openThread(threadSummary); },
@@ -592,6 +597,9 @@ function renderSetupNeededState(message?: string): void {
 		onMarkThreadAsSpam: async function(opts) {
 			await threadViewerController.markCurrentThreadAsSpam(opts);
 		},
+		onNotARealReply: async function(opts) {
+			await threadViewerController.markCurrentThreadAsNotARealReply(opts);
+		},
 		onOpenLaterPicker: function(opts) {
 			return threadViewerController.showLaterPicker({
 				threadId: opts.threadId,
@@ -675,6 +683,7 @@ function renderSetupNeededState(message?: string): void {
 		threadViewerController,
 		islands,
 		getThreadViewerThreadId,
+		isThreadViewerThreadInInbox,
 		clearThreadViewerState,
 		messengerGetter,
 		reportAsyncError: function(error: unknown) {

@@ -48,6 +48,10 @@ interface ThreadViewerState {
 	/** Messages whose remote images the user chose to load. */
 	remoteContentAllowedFor: ReadonlySet<string>;
 	summarizingMessageIds: ReadonlySet<string>;
+	/** Whether the thread is in the Gmail inbox; Done, Delete, Label and Spam are only offered then. */
+	inInbox: boolean;
+	/** Replies to my latest message; "Not a real reply" is offered while there are any. */
+	replyMessageIds: readonly string[];
 }
 
 /** The state with no thread shown, keeping only what outlives a thread. */
@@ -67,6 +71,8 @@ function emptyThreadState({ senderRenderModes, trustedImageSenders }: Pick<Threa
 		trustedImageSenders,
 		remoteContentAllowedFor: new Set(),
 		summarizingMessageIds: new Set(),
+		inInbox: true,
+		replyMessageIds: [],
 	};
 }
 
@@ -452,6 +458,9 @@ interface ThreadViewerAppProps {
 	onDelete: () => void;
 	onArchive: () => void;
 	onMarkSpam: () => void;
+	inInbox: boolean;
+	showNotARealReply: boolean;
+	onNotARealReply: () => void;
 	onOpenLaterPicker: () => void;
 	onOpenLabelPicker: () => void;
 	onViewOnGmail: () => void;
@@ -484,6 +493,9 @@ function ThreadViewerApp({
 	onDelete,
 	onArchive,
 	onMarkSpam,
+	inInbox,
+	showNotARealReply,
+	onNotARealReply,
 	onOpenLaterPicker,
 	onOpenLabelPicker,
 	onViewOnGmail,
@@ -564,21 +576,34 @@ function ThreadViewerApp({
 			</div>
 			<div className="modal-footer">
 				<ThreadIdLabel threadId={threadId} />
-				<button className="btn btn-sm btn-success archive-thread" title="Done" onClick={onArchive}>
-					<span className="bi bi-check-lg"></span>
-				</button>
-				<button className="btn btn-sm btn-danger delete" title="Delete" onClick={onDelete}>
-					<span className="bi bi-x-lg"></span>
-				</button>
+				{showNotARealReply ? (
+					<button className="btn btn-sm btn-outline-warning not-a-real-reply" title="Not a real reply (e.g. an autoreply): keep waiting for a reply" onClick={onNotARealReply}>
+						<span className="bi bi-hourglass-split"></span> Not a real reply
+					</button>
+				) : null}
+				{inInbox ? (
+					<>
+						<button className="btn btn-sm btn-success archive-thread" title="Done" onClick={onArchive}>
+							<span className="bi bi-check-lg"></span>
+						</button>
+						<button className="btn btn-sm btn-danger delete" title="Delete" onClick={onDelete}>
+							<span className="bi bi-x-lg"></span>
+						</button>
+					</>
+				) : null}
 				<button className="btn btn-sm btn-warning later" title="Later" onClick={onOpenLaterPicker}>
 					<span className="bi bi-clock"></span>
 				</button>
-				<button className="btn btn-sm btn-primary label-thread" title="Label" onClick={onOpenLabelPicker}>
-					<span className="bi bi-list-ul"></span>
-				</button>
-				<button className="btn btn-sm btn-info mark-spam" title="Report spam" onClick={onMarkSpam}>
-					<span className="bi bi-slash-circle"></span>
-				</button>
+				{inInbox ? (
+					<>
+						<button className="btn btn-sm btn-primary label-thread" title="Label" onClick={onOpenLabelPicker}>
+							<span className="bi bi-list-ul"></span>
+						</button>
+						<button className="btn btn-sm btn-info mark-spam" title="Report spam" onClick={onMarkSpam}>
+							<span className="bi bi-slash-circle"></span>
+						</button>
+					</>
+				) : null}
 				<button className="btn btn-sm btn-outline-secondary view-on-gmail" title="View on Gmail" onClick={onViewOnGmail}>
 					<span className="bi bi-three-dots"></span>
 				</button>
@@ -639,6 +664,7 @@ interface MountThreadViewerIslandDeps {
 	onDeleteThread: (opts: ThreadModalOpts) => Promise<void>;
 	onArchiveThread: (opts: ThreadModalOpts) => Promise<void>;
 	onMarkThreadAsSpam: (opts: ThreadModalOpts) => Promise<void>;
+	onNotARealReply: (opts: ThreadModalOpts) => Promise<void>;
 	onOpenLaterPicker: (opts: LaterPickerOpts) => void;
 	onOpenLabelPicker: (opts: LabelPickerOpts) => void;
 	onViewOnGmail: (opts: ViewOnGmailOpts) => void;
@@ -653,6 +679,7 @@ export interface ThreadViewerAdapter {
 	appendDeletedMessages: (payload: DeletedMessagesPayload) => void;
 	appendMessage: (message: ThreadMessage) => void;
 	clearThreads: () => void;
+	setFollowUp: (followUp: { inInbox: boolean; replyMessageIds: string[] }) => void;
 	getCurrentThreadId: () => string | null;
 	hideLoading: () => void;
 	receivers: PersonDto[] | undefined;
@@ -681,6 +708,7 @@ export function mountThreadViewerIsland({
 	onDeleteThread,
 	onArchiveThread,
 	onMarkThreadAsSpam,
+	onNotARealReply,
 	onOpenLaterPicker,
 	onOpenLabelPicker,
 	onViewOnGmail,
@@ -801,6 +829,14 @@ export function mountThreadViewerIsland({
 						hideModal: hideModal,
 					}).catch(reportError);
 				}}
+				inInbox={state.inInbox}
+				showNotARealReply={state.replyMessageIds.length > 0}
+				onNotARealReply={function() {
+					onNotARealReply({
+						threadId: state.threadId,
+						hideModal: hideModal,
+					}).catch(reportError);
+				}}
 				onOpenLaterPicker={function() {
 					onOpenLaterPicker({
 						threadId: state.threadId,
@@ -839,6 +875,7 @@ export function mountThreadViewerIsland({
 			senders: threadSummary.senders || [],
 			receivers: threadSummary.receivers || [],
 			loadingText: threadSummary.snippet || '',
+			inInbox: threadSummary.inInbox ?? true,
 		};
 		render();
 		// Loaded once; afterwards this island's own copy is kept current as modes are picked.
@@ -864,6 +901,11 @@ export function mountThreadViewerIsland({
 			clearThreads: function() {
 				state.messages = [];
 				state.deletedMessages = null;
+				render();
+			},
+			setFollowUp: function(followUp) {
+				state.inInbox = followUp.inInbox;
+				state.replyMessageIds = followUp.replyMessageIds;
 				render();
 			},
 			getCurrentThreadId: function() {
@@ -910,10 +952,14 @@ export function mountThreadViewerIsland({
 		return state.threadId;
 	}
 
+	function isInInbox() {
+		return state.inInbox;
+	}
+
 	function clear() {
 		state = emptyThreadState(state);
 		render();
 	}
 
-	return { open, getThreadId, clear };
+	return { open, getThreadId, isInInbox, clear };
 }

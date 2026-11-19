@@ -110,6 +110,7 @@ test('normalizeThreadSummaryDto validates response shape', () => {
 		isWhenIHaveTime: false,
 		totalTimeToReadSeconds: 30,
 		recentMessageReadTimeSeconds: 15,
+		awaitingReply: false,
 	});
 
 	assert.equal(summary.threadId, 't1');

@@ -35,6 +35,10 @@ import { createGmailQuotaLimiter, gmailRequestCost } from './src/server/services
 import { createGmailSyncer } from './src/server/services/gmail_sync_service.js';
 import { createGmailSyncStateRepository } from './src/server/repositories/gmail_sync_state_repository.js';
 import { createSummaryRepository } from './src/server/repositories/summary_repository.js';
+import { loadFollowUpRepository } from './src/server/repositories/follow_up_repository.js';
+import registerFollowUpRoutes from './src/server/routes/follow_up_routes.js';
+import { startFollowUpReminderWatcher } from './src/server/services/follow_up_reminder_watcher.js';
+import { DEFAULT_FOLLOW_UP_BUSINESS_DAYS } from './src/server/domain/follow_up.js';
 
 const DEFAULT_CONFIG: {port: number} = {
 	port: 3000,
@@ -146,7 +150,8 @@ const config = await configRepository.readConfig();
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const threadRepository = createThreadRepository({ threadModelModule: threadModel as any });
 const summaryRepository = createSummaryRepository();
-const threadService = createThreadService({ threadRepository, MessageClass: Message, bundles });
+const followUps = await loadFollowUpRepository();
+const threadService = createThreadService({ threadRepository, MessageClass: Message, bundles, followUps });
 // Warms the thread summary index so the first page load doesn't pay for it.
 threadRepository.listThreadSummaries().catch((error) => {
 	logger.error(util.format('Failed to warm the thread summary cache: %s', util.inspect(error)));
@@ -158,6 +163,7 @@ const threadUpdatesNotifier = createThreadUpdatesNotifier({ logger });
 // rather than started twice.
 const gmailSyncer = createGmailSyncer({
 	bundles,
+	followUps,
 	lastRefresheds,
 	stateRepository: createGmailSyncStateRepository(),
 	threadRepository,
@@ -186,6 +192,7 @@ app.use(function (req: Request, res: Response, next: NextFunction) {
 const routeDependencies = {
 	bundles,
 	config,
+	followUps,
 	helpersFileio: helpers_fileio,
 	hideUntils,
 	lastRefresheds,
@@ -206,6 +213,7 @@ registerAuthRoutes(app, routeDependencies);
 registerThreadRoutes(app, routeDependencies);
 registerBundleRoutes(app, routeDependencies);
 registerThreadActionRoutes(app, routeDependencies);
+registerFollowUpRoutes(app, routeDependencies);
 
 app.use(function(req: Request, res: Response) {
 	logger.debug(util.format("Sent 404 in response to %s %s", req.method, req.url));
@@ -227,6 +235,14 @@ server.on('upgrade', function(request, socket) {
 server.listen(readConfigWithDefault(config, 'port'));
 logger.info(util.format("Nailbox is running on port %d.", readConfigWithDefault(config, 'port')));
 
+startFollowUpReminderWatcher({
+	intervalMs: 60 * 1000,
+	logger,
+	notifyThreadsChanged: (reason: string) => threadUpdatesNotifier.notifyThreadsChanged(reason),
+	listRaisedThreadIds: () => threadService.listRaisedThreadIds({
+		followUpBusinessDays: config.followUpReminder?.businessDays ?? DEFAULT_FOLLOW_UP_BUSINESS_DAYS,
+	}),
+}).check();
 startGmailPoller({
 	intervalMs: 5 * 60 * 1000,
 	logger,

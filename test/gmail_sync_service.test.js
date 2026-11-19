@@ -15,9 +15,11 @@ function runSync({
 	readHistoryId = async () => undefined,
 	saveThreadPayload = async () => ({ status: 200, changed: true }),
 	syncState = createGmailSyncState(),
+	followUpTrackingSince,
 	now = () => 0,
 }) {
 	return syncRecentThreadsFromGmail({
+		followUpTrackingSince,
 		gmailRequest,
 		lastRefresheds: { markRefreshed: () => Promise.resolve() },
 		threadRepository: {
@@ -200,8 +202,10 @@ test('syncRecentThreadsFromGmail fetches only threads changed since the history 
 					{ labelsRemoved: [{ message: { id: 'm1', threadId: cachedThreadId, labelIds: ['Label_1'] }, labelIds: ['INBOX'] }] },
 					// New mail.
 					{ messagesAdded: [{ message: { id: 'm2', threadId: newInboxThreadId, labelIds: ['INBOX', 'UNREAD'] } }] },
-					// Mail the user sent, which never touches the inbox cache.
+					// Mail the user sent, which the follow-up reminder may need.
 					{ messagesAdded: [{ message: { id: 'm3', threadId: sentOnlyThreadId, labelIds: ['SENT'] } }] },
+					// Unrelated mail outside the inbox.
+					{ messagesAdded: [{ message: { id: 'm4', threadId: 'c000000000000004', labelIds: ['Label_2'] } }] },
 				],
 			};
 		}
@@ -223,8 +227,8 @@ test('syncRecentThreadsFromGmail fetches only threads changed since the history 
 	});
 
 	assert.deepEqual(historyQueries.map((query) => query.startHistoryId), ['10']);
-	assert.deepEqual(fetchedThreadIds.sort(), [cachedThreadId, newInboxThreadId]);
-	assert.deepEqual(result.changedThreadIds.sort(), [cachedThreadId, newInboxThreadId]);
+	assert.deepEqual(fetchedThreadIds.sort(), [cachedThreadId, newInboxThreadId, sentOnlyThreadId]);
+	assert.deepEqual(result.changedThreadIds.sort(), [cachedThreadId, newInboxThreadId, sentOnlyThreadId]);
 	assert.equal(syncState.historyId, '20');
 	assert.equal(syncState.pendingRefreshes.size, 0);
 });
@@ -252,6 +256,49 @@ test('syncRecentThreadsFromGmail falls back to a full inbox reconciliation when 
 	assert.deepEqual(paths, ['/history', '/profile', '/threads', '/threads/d000000000000001']);
 	assert.deepEqual(result.changedThreadIds, ['d000000000000001']);
 	assert.equal(syncState.historyId, '30');
+});
+
+test('a full reconciliation also fetches threads with mail I sent since follow-up tracking started', async () => {
+	const threadListQueries = [];
+	const fetchedThreadIds = [];
+	const gmailRequest = async ({ path, query }) => {
+		if (path === '/profile') {
+			return { historyId: '30' };
+		}
+		if (path === '/threads') {
+			threadListQueries.push(query);
+			return query.labelIds.includes('SENT')
+				? { threads: [{ id: 'd000000000000002', historyId: '6' }, { id: 'd000000000000001', historyId: '5' }] }
+				: { threads: [{ id: 'd000000000000001', historyId: '5' }] };
+		}
+		const threadId = path.split('/').at(-1);
+		fetchedThreadIds.push(threadId);
+		return threadPayload(threadId);
+	};
+
+	await runSync({ gmailRequest, followUpTrackingSince: 1_700_000_000_500 });
+
+	const sentQuery = threadListQueries.find((query) => query.labelIds.includes('SENT'));
+	assert.equal(sentQuery.q, 'after:1700000000');
+	assert.deepEqual(fetchedThreadIds.sort(), ['d000000000000001', 'd000000000000002']);
+});
+
+test('without follow-up tracking, a full reconciliation lists only the inbox', async () => {
+	const listedLabels = [];
+	const gmailRequest = async ({ path, query }) => {
+		if (path === '/profile') {
+			return { historyId: '30' };
+		}
+		if (path === '/threads') {
+			listedLabels.push(...query.labelIds);
+			return { threads: [] };
+		}
+		throw new Error(`Unexpected path: ${path}`);
+	};
+
+	await runSync({ gmailRequest });
+
+	assert.deepEqual(listedLabels, ['INBOX']);
 });
 
 test('syncRecentThreadsFromGmail keeps failed refreshes pending and retries them after a backoff', async () => {

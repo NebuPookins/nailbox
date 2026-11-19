@@ -57,6 +57,7 @@ test('renderProfilePage selects the saved model and never echoes the saved API k
 	const html = renderProfilePage({
 		...setupViewModel({notice: {kind: 'success', text: 'Profile settings saved.'}}),
 		anthropic: {apiKey: 'sk-ant-secret', model: 'claude-opus-5-5'},
+		followUpReminder: {businessDays: 3},
 	});
 
 	assert.match(html, /<option value="claude-opus-5-5" selected="">/);

@@ -1,11 +1,12 @@
-import { ANTHROPIC_MODELS, type AnthropicConfig } from '../types/config.js';
+import { ANTHROPIC_MODELS, MAX_FOLLOW_UP_BUSINESS_DAYS, type AnthropicConfig, type FollowUpReminderConfig } from '../types/config.js';
 import { Head, Notice, renderPage, type GoogleOAuthViewModel } from './page.js';
 
 export interface ProfileViewModel extends GoogleOAuthViewModel {
 	anthropic: AnthropicConfig;
+	followUpReminder: FollowUpReminderConfig;
 }
 
-function ProfilePage({ stylesheetPath, googleOAuth, authStatus, defaultRedirectUri, anthropic, notice }: ProfileViewModel) {
+function ProfilePage({ stylesheetPath, googleOAuth, authStatus, defaultRedirectUri, anthropic, followUpReminder, notice }: ProfileViewModel) {
 	return (
 		<html lang="en">
 			<Head title="Nailbox - Profile" stylesheetPath={stylesheetPath} />
@@ -45,6 +46,16 @@ function ProfilePage({ stylesheetPath, googleOAuth, authStatus, defaultRedirectU
 									<select className="form-select" id="anthropicModel" name="anthropicModel" defaultValue={anthropic.model ?? ANTHROPIC_MODELS[0]}>
 										{ANTHROPIC_MODELS.map((model) => <option key={model} value={model}>{model}</option>)}
 									</select>
+								</div>
+							</div>
+						</div>
+						<div className="card mb-3">
+							<div className="card-header">Follow-up reminders</div>
+							<div className="card-body">
+								<p>When nobody I wrote to has replied to my latest message in a thread, Nailbox shows the thread in "Awaiting reply" after this many business days (Monday to Friday).</p>
+								<div className="mb-3">
+									<label className="form-label" htmlFor="followUpBusinessDays">Business days to wait for a reply</label>
+									<input className="form-control" id="followUpBusinessDays" type="number" name="followUpBusinessDays" min={1} max={MAX_FOLLOW_UP_BUSINESS_DAYS} step={1} defaultValue={followUpReminder.businessDays} required />
 								</div>
 							</div>
 						</div>

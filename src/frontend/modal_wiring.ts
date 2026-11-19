@@ -7,6 +7,7 @@ interface ThreadViewerController {
 		hideModal(): void;
 		isReplyFocused(): boolean;
 		threadId: string | null;
+		inInbox: boolean;
 	}): Promise<void>;
 }
 
@@ -29,6 +30,7 @@ export function wireModals({
 	threadViewerController,
 	islands,
 	getThreadViewerThreadId,
+	isThreadViewerThreadInInbox,
 	clearThreadViewerState,
 	messengerGetter,
 	reportAsyncError,
@@ -43,6 +45,7 @@ export function wireModals({
 	threadViewerController: ThreadViewerController;
 	islands: Islands;
 	getThreadViewerThreadId(): string | null;
+	isThreadViewerThreadInInbox(): boolean;
 	clearThreadViewerState(): void;
 	messengerGetter(): Messenger;
 	reportAsyncError(error: unknown): void;
@@ -57,7 +60,8 @@ export function wireModals({
 				isReplyFocused: function() {
 					return threadViewer.querySelector('textarea') === document.activeElement;
 				},
-				threadId: getThreadViewerThreadId()
+				threadId: getThreadViewerThreadId(),
+				inInbox: isThreadViewerThreadInInbox(),
 			});
 		} catch (error) {
 			reportAsyncError(error);

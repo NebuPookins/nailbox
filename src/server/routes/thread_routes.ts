@@ -2,6 +2,7 @@ import util from 'util';
 
 import type {Application, Request, Response} from 'express';
 
+import {DEFAULT_FOLLOW_UP_BUSINESS_DAYS} from '../domain/follow_up.js';
 import {getEmailGroupingRules, groupThreads} from '../domain/grouping_rules.js';
 import {removeThreadFromBundle} from '../../../models/bundle.js';
 import {
@@ -31,6 +32,10 @@ export default function registerThreadRoutes(app: Application, dependencies: any
 		summarizeMessage = summarizeWithAnthropic,
 	} = dependencies;
 
+	function followUpBusinessDays(): number {
+		return config.followUpReminder?.businessDays ?? DEFAULT_FOLLOW_UP_BUSINESS_DAYS;
+	}
+
 	app.post('/api/threads', async function(req: Request, res: Response) {
 		try {
 			const result = await threadService.saveThreadPayload({
@@ -53,6 +58,7 @@ export default function registerThreadRoutes(app: Application, dependencies: any
 			const formattedThreads = await threadService.getMostRelevantThreads({
 				hideUntils,
 				limit: 100,
+				followUpBusinessDays: followUpBusinessDays(),
 			});
 			res.status(200).type('application/json').send(formattedThreads);
 		} catch (error) {
@@ -141,6 +147,7 @@ export default function registerThreadRoutes(app: Application, dependencies: any
 			const allThreads = await threadService.getMostRelevantThreads({
 				hideUntils,
 				limit: Infinity,
+				followUpBusinessDays: followUpBusinessDays(),
 			});
 			const bundleList = dependencies.bundles ? dependencies.bundles.listBundles() : [];
 			const orderedGroupThreads = groupThreads(
@@ -214,7 +221,11 @@ export default function registerThreadRoutes(app: Application, dependencies: any
 				const summary = summaryRepository ? await summaryRepository.readSummary(message.messageId) : null;
 				return summary ? {...message, summary} : message;
 			}));
-			res.status(200).send({messages});
+			res.status(200).send({
+				messages,
+				inInbox: result.data.inInbox,
+				replyMessageIds: result.data.replyMessageIds,
+			});
 		} catch (error) {
 			const err = error as Error & {code?: string};
 			if (err.code === 'ENOENT') {

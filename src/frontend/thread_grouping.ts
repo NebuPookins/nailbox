@@ -28,6 +28,8 @@ export interface ThreadSummary {
 	visibility: Visibility;
 	totalTimeToReadSeconds: number;
 	recentMessageReadTimeSeconds: number;
+	/** Raised by the follow-up reminder: nobody replied to my latest message in time. */
+	awaitingReply: boolean;
 }
 
 export interface BundleSummary {
@@ -43,6 +45,8 @@ export interface BundleSummary {
 	memberThreads?: ThreadSummary[];
 	totalTimeToReadSeconds: number;
 	recentMessageReadTimeSeconds: number;
+	/** Whether any member is awaiting a reply. */
+	awaitingReply: boolean;
 }
 
 export type ThreadRowItem = ThreadSummary | BundleSummary;
@@ -54,6 +58,15 @@ export interface ThreadOpenPayload {
 	snippet: string;
 	senders: PersonDto[];
 	receivers: PersonDto[];
+	/** Whether the thread is in the Gmail inbox; Done, Delete, Label and Spam are only offered then. */
+	inInbox: boolean;
+}
+
+/** Which raised thread "No reply needed" was pressed on. */
+export interface NoReplyNeededPayload {
+	threadId: string;
+	/** A thread outside the inbox leaves the list; one in it stays in its usual group. */
+	inInbox: boolean;
 }
 
 export interface ThreadGroup {
