@@ -77,7 +77,9 @@ function AwaitingReplyIcon() {
 	return <span className="bi bi-hourglass-split awaiting-reply-icon" title="Awaiting reply" aria-label="Awaiting reply" style={{marginRight: '6px'}}></span>;
 }
 
-const STAR_STYLE = {marginRight: '6px', color: '#f4b400'};
+// Body text color rather than Gmail's gold: gold is hard to tell filled from
+// outlined on the yellow background of updated threads.
+const STAR_STYLE = {marginRight: '6px', color: 'var(--bs-body-color)'};
 
 /** A thread's star; clicking it stars or unstars the thread. */
 function StarToggle({ threadId, starred, onSetStarred }: { threadId: string; starred: boolean; onSetStarred: (payload: SetStarredPayload) => void }) {
