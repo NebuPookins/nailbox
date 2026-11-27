@@ -11,9 +11,16 @@ const MESSAGE_IS_STALE_AFTER = 7 * 24 * 60 * 60 * 1000; //1 week in milliseconds
 
 export type Visibility = 'updated' | 'visible' | 'when-i-have-time' | 'hidden' | 'stale';
 
-export interface ThreadSortInfo {
+/** What a hide-until is looked up by. */
+export interface ThreadKey {
 	threadId: string;
 	lastUpdated: number;
+}
+
+/** What the comparator ranks a thread by. */
+export interface ThreadSortInfo extends ThreadKey {
+	/** Starred threads sort before unstarred ones in the same section. */
+	starred: boolean;
 }
 
 interface HideUntilTimestampInput {
@@ -193,7 +200,7 @@ export class HideUntilData {
 	 * @param thread [Thread]
 	 * @return [HideUntil]
 	 */
-	get(thread: ThreadSortInfo): HideUntil {
+	get(thread: ThreadKey): HideUntil {
 		assert((typeof thread) === 'object', `Expected thread to be an object but was ${typeof thread}.`);
 		assert((typeof thread.threadId) === 'string', `Expected thread.threadId to be a string but was ${typeof thread.threadId}.`);
 		assert((typeof thread.lastUpdated) === 'number', `Expected thread.lastUpdated to be a number but was ${typeof thread.lastUpdated}.`);
@@ -268,8 +275,11 @@ export class HideUntilData {
 	 * Finally, any messages that were hidden "until I have time" (and not
 	 * updated since) are shown, in a shuffled order.
 	 *
+	 * Within each section, starred threads come before unstarred ones, and
+	 * the section's own order applies among each.
+	 *
 	 * The returned function takes 2 params and expects them to be objects with
-	 * properties "threadId" and "lastUpdated".
+	 * properties "threadId", "lastUpdated" and "starred".
 	 */
 	comparator(): (a: ThreadSortInfo, b: ThreadSortInfo) => number {
 		return comparatorFactory(this);
@@ -277,7 +287,12 @@ export class HideUntilData {
 }
 
 interface HideUntilDataLike {
-	get(thread: ThreadSortInfo): HideUntil;
+	get(thread: ThreadKey): HideUntil;
+}
+
+/** Negative if only a is starred, positive if only b is, else 0. */
+function starredFirst(a: ThreadSortInfo, b: ThreadSortInfo): number {
+	return Number(b.starred) - Number(a.starred);
 }
 
 /**
@@ -298,7 +313,7 @@ const comparatorFactory = function(mockableHideUntilData: HideUntilDataLike) {
 
 		if (hideBUntil instanceof HideUntilIHaveTime) {
 			if (hideAUntil instanceof HideUntilIHaveTime) {
-				return Math.random() > 0.5 ? AFirst : BFirst;
+				return starredFirst(a, b) || (Math.random() > 0.5 ? AFirst : BFirst);
 			} else {
 				return -retVal(b, a);
 			}
@@ -319,8 +334,8 @@ const comparatorFactory = function(mockableHideUntilData: HideUntilDataLike) {
 				 * Neither have been updated since they were hidden, so show the
 				 * one that's been hidden the longest first.
 				 */
-				return hideAUntil.hiddenOn < hideBUntil.hiddenOn ?
-					AFirst : BFirst;
+				return starredFirst(a, b) || (hideAUntil.hiddenOn < hideBUntil.hiddenOn ?
+					AFirst : BFirst);
 			} else {
 				return -retVal(b, a);
 			}
@@ -339,7 +354,7 @@ const comparatorFactory = function(mockableHideUntilData: HideUntilDataLike) {
 		}
 		if (hideAUntil instanceof EmptyHideUntil) {
 			if (hideBUntil instanceof EmptyHideUntil) {
-				return Math.sign(b.lastUpdated - a.lastUpdated);
+				return starredFirst(a, b) || Math.sign(b.lastUpdated - a.lastUpdated);
 			} else {
 				logger.error(`Don't know how to sort with ${util.inspect(hideBUntil)}.`);
 				return 0;
@@ -367,11 +382,13 @@ const comparatorFactory = function(mockableHideUntilData: HideUntilDataLike) {
 	 */
 	const a: ThreadSortInfo = {
 		threadId: 'a',
-		lastUpdated: 1
+		lastUpdated: 1,
+		starred: false
 	};
 	const b: ThreadSortInfo = {
 		threadId: 'b',
-		lastUpdated: 2
+		lastUpdated: 2,
+		starred: false
 	};
 	const mockHideUntilData: HideUntilDataLike = {
 		get: function(thread) {
@@ -402,11 +419,13 @@ const comparatorFactory = function(mockableHideUntilData: HideUntilDataLike) {
 	 */
 	const a: ThreadSortInfo = {
 		threadId: 'a',
-		lastUpdated: 1
+		lastUpdated: 1,
+		starred: false
 	};
 	const b: ThreadSortInfo = {
 		threadId: 'b',
-		lastUpdated: 2
+		lastUpdated: 2,
+		starred: false
 	};
 	const mockHideUntilData: HideUntilDataLike = {
 		get: function(thread) {
@@ -442,11 +461,13 @@ const comparatorFactory = function(mockableHideUntilData: HideUntilDataLike) {
 	 */
 	const a: ThreadSortInfo = {
 		threadId: 'a',
-		lastUpdated: 1
+		lastUpdated: 1,
+		starred: false
 	};
 	const b: ThreadSortInfo = {
 		threadId: 'b',
-		lastUpdated: 2
+		lastUpdated: 2,
+		starred: false
 	};
 	const mockHideUntilData: HideUntilDataLike = {
 		get: function(thread) {
@@ -486,11 +507,13 @@ const comparatorFactory = function(mockableHideUntilData: HideUntilDataLike) {
 	 */
 	const a: ThreadSortInfo = {
 		threadId: 'a',
-		lastUpdated: 1
+		lastUpdated: 1,
+		starred: false
 	};
 	const b: ThreadSortInfo = {
 		threadId: 'b',
-		lastUpdated: 4
+		lastUpdated: 4,
+		starred: false
 	};
 	const mockHideUntilData: HideUntilDataLike = {
 		get: function(thread) {
@@ -525,11 +548,13 @@ const comparatorFactory = function(mockableHideUntilData: HideUntilDataLike) {
 	 */
 	const a: ThreadSortInfo = {
 		threadId: 'a',
-		lastUpdated: 3
+		lastUpdated: 3,
+		starred: false
 	};
 	const b: ThreadSortInfo = {
 		threadId: 'b',
-		lastUpdated: 2
+		lastUpdated: 2,
+		starred: false
 	};
 	const mockHideUntilData: HideUntilDataLike = {
 		get: function(thread) {
@@ -559,11 +584,13 @@ const comparatorFactory = function(mockableHideUntilData: HideUntilDataLike) {
 	 */
 	const a: ThreadSortInfo = {
 		threadId: 'a',
-		lastUpdated: 1
+		lastUpdated: 1,
+		starred: false
 	};
 	const b: ThreadSortInfo = {
 		threadId: 'b',
-		lastUpdated: 3
+		lastUpdated: 3,
+		starred: false
 	};
 	const mockHideUntilData: HideUntilDataLike = {
 		get: function(thread) {
@@ -591,11 +618,13 @@ const comparatorFactory = function(mockableHideUntilData: HideUntilDataLike) {
 	 */
 	const a: ThreadSortInfo = {
 		threadId: 'a',
-		lastUpdated: 1
+		lastUpdated: 1,
+		starred: false
 	};
 	const b: ThreadSortInfo = {
 		threadId: 'b',
-		lastUpdated: 3
+		lastUpdated: 3,
+		starred: false
 	};
 	const mockHideUntilData: HideUntilDataLike = {
 		get: function(thread) {

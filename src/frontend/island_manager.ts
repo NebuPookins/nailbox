@@ -1,6 +1,6 @@
 import type { Messenger, MsgHandle } from './messenger_shim.js';
 import { filterSelectableLabels } from './thread_action_controller.js';
-import type { GroupingRulesConfig, NoReplyNeededPayload, ThreadGroup, ThreadOpenPayload, ThreadRowItem } from './thread_grouping.js';
+import type { GroupingRulesConfig, NoReplyNeededPayload, SetStarredPayload, ThreadGroup, ThreadOpenPayload, ThreadRowItem } from './thread_grouping.js';
 import type { HideUntilValue } from './api.js';
 import type { GroupingRulesDebugIsland } from './grouping_rules_debug_island.js';
 import type { SenderRuleIsland } from './sender_rule_island.js';
@@ -74,6 +74,7 @@ interface FrontendApi {
 		onOpenLaterPicker: (payload: LaterPickerPayload) => void;
 		onOpenLabelPicker: (payload: LaterPickerPayload) => void;
 		onOpenThread: (payload: ThreadOpenPayload) => void;
+		onSetStarred: (payload: SetStarredPayload) => void;
 		onCreateBundle: (threadIds: string[]) => void;
 		onEditBundle: (bundleId: string, threadIds: string[], mergeBundleIds: string[]) => void;
 		onArchiveBundle: (bundleId: string) => void;
@@ -111,6 +112,7 @@ export function createIslandManager({
 	onOpenLaterPickerForThread,
 	onOpenLabelPickerForThread,
 	onOpenThread,
+	onSetStarred,
 	onCreateBundle,
 	onEditBundle,
 	onArchiveBundle,
@@ -148,6 +150,7 @@ export function createIslandManager({
 	onOpenLaterPickerForThread(payload: LaterPickerPayload): void;
 	onOpenLabelPickerForThread(payload: LaterPickerPayload): void;
 	onOpenThread(payload: ThreadOpenPayload): void;
+	onSetStarred(payload: SetStarredPayload): void;
 	onCreateBundle(threadIds: string[]): void;
 	onEditBundle(bundleId: string, threadIds: string[], mergeBundleIds: string[]): void;
 	onArchiveBundle(bundleId: string): void;
@@ -351,6 +354,7 @@ export function createIslandManager({
 			onOpenLaterPicker: onOpenLaterPickerForThread,
 			onOpenLabelPicker: onOpenLabelPickerForThread,
 			onOpenThread: onOpenThread,
+			onSetStarred: onSetStarred,
 			onCreateBundle: onCreateBundle,
 			onEditBundle: onEditBundle,
 			onArchiveBundle: onArchiveBundle,

@@ -106,6 +106,7 @@ const threadSummarySchema = z.object({
 	totalTimeToReadSeconds: z.number(),
 	recentMessageReadTimeSeconds: z.number(),
 	awaitingReply: z.boolean(),
+	starred: z.boolean(),
 }).passthrough();
 
 const bundleSummarySchema = z.object({
@@ -122,6 +123,7 @@ const bundleSummarySchema = z.object({
 	totalTimeToReadSeconds: z.number(),
 	recentMessageReadTimeSeconds: z.number(),
 	awaitingReply: z.boolean(),
+	starred: z.boolean(),
 }).passthrough();
 
 const threadRowItemSchema = z.union([threadSummarySchema, bundleSummarySchema]);
@@ -480,6 +482,16 @@ export function createAppApi() {
 		},
 		markThreadAsSpam(threadId: string): Promise<Result<JsonValue>> {
 			return request(`/api/threads/${threadId}/spam`, {
+				method: 'POST',
+			});
+		},
+		starThread(threadId: string): Promise<Result<JsonValue>> {
+			return request(`/api/threads/${threadId}/star`, {
+				method: 'POST',
+			});
+		},
+		unstarThread(threadId: string): Promise<Result<JsonValue>> {
+			return request(`/api/threads/${threadId}/unstar`, {
 				method: 'POST',
 			});
 		},

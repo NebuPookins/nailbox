@@ -6,6 +6,7 @@ import {
 	formatReadTime,
 	getThreadMainDisplayedLabelIds,
 	getLabelName,
+	quickDealOrder,
 } from './thread_list_presenter.js';
 import { AddSenderRuleButton } from './add_sender_rule_button.js';
 import { formatPerson } from './person_presenter.js';
@@ -17,6 +18,7 @@ import {
 	type ThreadOpenPayload,
 	type ThreadRowItem,
 	type NoReplyNeededPayload,
+	type SetStarredPayload,
 	type ThreadSummary,
 } from './thread_grouping.js';
 import { AWAITING_REPLY_GROUP } from '../server/types/grouping_rules.js';
@@ -75,6 +77,31 @@ function AwaitingReplyIcon() {
 	return <span className="bi bi-hourglass-split awaiting-reply-icon" title="Awaiting reply" aria-label="Awaiting reply" style={{marginRight: '6px'}}></span>;
 }
 
+const STAR_STYLE = {marginRight: '6px', color: '#f4b400'};
+
+/** A thread's star; clicking it stars or unstars the thread. */
+function StarToggle({ threadId, starred, onSetStarred }: { threadId: string; starred: boolean; onSetStarred: (payload: SetStarredPayload) => void }) {
+	const title = starred ? 'Unstar' : 'Star';
+	return (
+		<button
+			type="button"
+			className="btn btn-link p-0 align-baseline star-toggle"
+			title={title}
+			aria-label={title}
+			aria-pressed={starred}
+			style={STAR_STYLE}
+			onClick={function(e) { e.stopPropagation(); onSetStarred({ threadId: threadId, starred: !starred }); }}
+		>
+			<span className={starred ? 'bi bi-star-fill' : 'bi bi-star'}></span>
+		</button>
+	);
+}
+
+/** Shown on bundles with a starred member; bundles can't be starred themselves. */
+function StarredIcon() {
+	return <span className="bi bi-star-fill starred-icon" title="Starred" aria-label="Starred" style={STAR_STYLE}></span>;
+}
+
 /**
  * Whether the thread is in the Gmail inbox. Done, Delete, Label and Spam are
  * only offered then, as their Undo puts the thread back in the inbox; a thread
@@ -100,6 +127,7 @@ interface ThreadRowProps {
 	onOpenLaterPicker: (payload: LaterPickerPayload) => void;
 	onOpenLabelPicker: (payload: LaterPickerPayload) => void;
 	onOpenThread: (payload: ThreadOpenPayload) => void;
+	onSetStarred: (payload: SetStarredPayload) => void;
 	onToggleSelect?: (threadId: string) => void;
 	onDebugGrouping: (item: ThreadRowItem) => void;
 }
@@ -135,7 +163,7 @@ function useCollapseWhileRemoving(rowRef: React.RefObject<HTMLDivElement | null>
 	}, [isRemoving]);
 }
 
-function ThreadRow({ thread, labels, isRemoving, showNoReplyNeeded, showCheckbox, isSelected, onAddSenderRule, onArchive, onDelete, onMarkSpam, onNoReplyNeeded, onOpenLaterPicker, onOpenLabelPicker, onOpenThread, onToggleSelect, onDebugGrouping }: ThreadRowProps) {
+function ThreadRow({ thread, labels, isRemoving, showNoReplyNeeded, showCheckbox, isSelected, onAddSenderRule, onArchive, onDelete, onMarkSpam, onNoReplyNeeded, onOpenLaterPicker, onOpenLabelPicker, onOpenThread, onSetStarred, onToggleSelect, onDebugGrouping }: ThreadRowProps) {
 	const rowRef = useRef<HTMLDivElement>(null);
 
 	useCollapseWhileRemoving(rowRef, isRemoving);
@@ -182,6 +210,7 @@ function ThreadRow({ thread, labels, isRemoving, showNoReplyNeeded, showCheckbox
 							style={{marginRight: '8px'}}
 						/>
 					) : null}
+					<StarToggle threadId={thread.threadId} starred={thread.starred} onSetStarred={onSetStarred} />
 					{thread.awaitingReply ? <AwaitingReplyIcon /> : null}
 					<strong>From&nbsp;</strong>
 					<SenderSummary
@@ -363,6 +392,7 @@ function BundleRow({ bundle, isExpanded, isRemoving, children, showCheckbox, isS
 							style={{marginRight: '8px'}}
 						/>
 					) : null}
+					{bundle.starred ? <StarredIcon /> : null}
 					{bundle.awaitingReply ? <AwaitingReplyIcon /> : null}
 					<span className="bi bi-files" title="Bundle" style={{marginRight: '6px'}}></span>
 					<strong>From&nbsp;</strong>
@@ -527,6 +557,7 @@ interface ThreadListAppProps {
 	onOpenLaterPicker: (payload: LaterPickerPayload) => void;
 	onOpenLabelPicker: (payload: LaterPickerPayload) => void;
 	onOpenThread: (payload: ThreadOpenPayload) => void;
+	onSetStarred: (payload: SetStarredPayload) => void;
 	onCreateBundle: (threadIds: string[]) => void;
 	onEditBundle: (bundleId: string, threadIds: string[], mergeBundleIds: string[]) => void;
 	onArchiveBundle: (bundleId: string) => void;
@@ -536,7 +567,7 @@ interface ThreadListAppProps {
 	onDebugGrouping: (item: ThreadRowItem) => void;
 }
 
-function ThreadListApp({ groups, labels, removingThreadIds, removingBundleIds, onAddSenderRule, onArchive, onDelete, onMarkSpam, onNoReplyNeeded, onOpenLaterPicker, onOpenLabelPicker, onOpenThread, onCreateBundle, onEditBundle, onArchiveBundle, onOpenLaterPickerForBundle, onOpenLabelPickerForBundle, onUngroup, onDebugGrouping }: ThreadListAppProps) {
+function ThreadListApp({ groups, labels, removingThreadIds, removingBundleIds, onAddSenderRule, onArchive, onDelete, onMarkSpam, onNoReplyNeeded, onOpenLaterPicker, onOpenLabelPicker, onOpenThread, onSetStarred, onCreateBundle, onEditBundle, onArchiveBundle, onOpenLaterPickerForBundle, onOpenLabelPickerForBundle, onUngroup, onDebugGrouping }: ThreadListAppProps) {
 	const [selectionMode, setSelectionMode] = useState(false);
 	const [selectedThreadIds, setSelectedThreadIds] = useState<Set<string>>(new Set());
 	const [selectedMergeBundleIds, setSelectedMergeBundleIds] = useState<Set<string>>(new Set());
@@ -689,6 +720,7 @@ function ThreadListApp({ groups, labels, removingThreadIds, removingBundleIds, o
 								onOpenLaterPicker={onOpenLaterPicker}
 								onOpenLabelPicker={onOpenLabelPicker}
 								onOpenThread={onOpenThread}
+								onSetStarred={onSetStarred}
 								onToggleSelect={handleToggleSelect}
 								onDebugGrouping={onDebugGrouping}
 							/>
@@ -716,6 +748,7 @@ function ThreadListApp({ groups, labels, removingThreadIds, removingBundleIds, o
 				onOpenLaterPicker={onOpenLaterPicker}
 				onOpenLabelPicker={onOpenLabelPicker}
 				onOpenThread={onOpenThread}
+				onSetStarred={onSetStarred}
 				onToggleSelect={handleToggleSelect}
 				onDebugGrouping={onDebugGrouping}
 			/>
@@ -758,13 +791,7 @@ function ThreadListApp({ groups, labels, removingThreadIds, removingBundleIds, o
 				{viewMode === 'quick-deal' ? (function() {
 					// An item in several groups is listed once.
 					const allItems = uniqBy(groups.flatMap(function(g) { return g.items; }), itemKey);
-					const normalItems = allItems.filter(function(item) { return item.visibility !== 'when-i-have-time'; });
-					const laterItems = allItems.filter(function(item) { return item.visibility === 'when-i-have-time'; });
-					function byRecentTime(a: ThreadRowItem, b: ThreadRowItem) {
-						return a.recentMessageReadTimeSeconds - b.recentMessageReadTimeSeconds;
-					}
-					const sortedItems = [...normalItems.sort(byRecentTime), ...laterItems.sort(byRecentTime)];
-					return sortedItems.map(function(item) { return renderItemRow(item, true); });
+					return quickDealOrder(allItems).map(function(item) { return renderItemRow(item, true); });
 				})() : groups.map(function(group, groupIdx) {
 					return (
 						<React.Fragment key={groupIdx}>
@@ -795,6 +822,7 @@ interface MountThreadListIslandDeps {
 	onOpenLaterPicker: (payload: LaterPickerPayload) => void;
 	onOpenLabelPicker: (payload: LaterPickerPayload) => void;
 	onOpenThread: (payload: ThreadOpenPayload) => void;
+	onSetStarred: (payload: SetStarredPayload) => void;
 	onCreateBundle: (threadIds: string[]) => void;
 	onEditBundle: (bundleId: string, threadIds: string[], mergeBundleIds: string[]) => void;
 	onArchiveBundle: (bundleId: string) => void;
@@ -804,7 +832,7 @@ interface MountThreadListIslandDeps {
 	onDebugGrouping: (item: ThreadRowItem) => void;
 }
 
-export function mountThreadListIsland({ container, onAddSenderRule, onArchive, onDelete, onMarkSpam, onNoReplyNeeded, onOpenLaterPicker, onOpenLabelPicker, onOpenThread, onCreateBundle, onEditBundle, onArchiveBundle, onOpenLaterPickerForBundle, onOpenLabelPickerForBundle, onUngroup, onDebugGrouping }: MountThreadListIslandDeps) {
+export function mountThreadListIsland({ container, onAddSenderRule, onArchive, onDelete, onMarkSpam, onNoReplyNeeded, onOpenLaterPicker, onOpenLabelPicker, onOpenThread, onSetStarred, onCreateBundle, onEditBundle, onArchiveBundle, onOpenLaterPickerForBundle, onOpenLabelPickerForBundle, onUngroup, onDebugGrouping }: MountThreadListIslandDeps) {
 	const root = createRoot(container);
 	let latestGroups: readonly ThreadGroup[] = [];
 	/** Rows that left the latest groups and are still animating out, by animatingRowKey. */
@@ -827,6 +855,7 @@ export function mountThreadListIsland({ container, onAddSenderRule, onArchive, o
 				onOpenLaterPicker={onOpenLaterPicker}
 				onOpenLabelPicker={onOpenLabelPicker}
 				onOpenThread={onOpenThread}
+				onSetStarred={onSetStarred}
 				onCreateBundle={onCreateBundle}
 				onEditBundle={onEditBundle}
 				onArchiveBundle={onArchiveBundle}

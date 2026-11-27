@@ -175,6 +175,7 @@ function thread(overrides) {
 		visibility: 'updated',
 		totalTimeToReadSeconds: 0,
 		lastUpdated: 0,
+		starred: false,
 		...overrides,
 	};
 }
@@ -323,4 +324,98 @@ test('groupThreads places a thread in a rule\'s group once even when rules share
 	);
 
 	assert.deepEqual(groups.map((group) => [group.label, group.items.length]), [['Work', 1]]);
+});
+
+test('groupThreads shows starred items in a "Starred" group above every other group, and in their usual groups', () => {
+	const groups = groupThreads(
+		[
+			thread({threadId: 'work', subject: 'work', lastUpdated: 3}),
+			thread({threadId: 'starred-work', subject: 'work', lastUpdated: 1, starred: true}),
+			thread({threadId: 'starred-other', subject: 'hi', lastUpdated: 2, starred: true}),
+			thread({threadId: 'other', subject: 'hi', lastUpdated: 4}),
+		],
+		[],
+		{rules: [{name: 'Work', priority: 1, sortType: 'mostRecent', conditions: [{type: 'subject', value: 'work'}]}]},
+		(a, b) => Number(b.starred) - Number(a.starred) || b.lastUpdated - a.lastUpdated,
+	);
+
+	assert.deepEqual(groups.map((group) => [group.label, itemIdsOf(group)]), [
+		['Starred', ['starred-other', 'starred-work']],
+		['Others', ['starred-other', 'other']],
+		['Work', ['starred-work', 'work']],
+	]);
+});
+
+test('groupThreads ranks a bundle with a starred member as starred', () => {
+	const starredFirstComparator = (a, b) => Number(b.starred) - Number(a.starred) || b.lastUpdated - a.lastUpdated;
+	const groups = groupThreads(
+		[
+			thread({threadId: 'newest', lastUpdated: 10}),
+			thread({threadId: 'member-plain', lastUpdated: 2}),
+			thread({threadId: 'member-starred', lastUpdated: 1, starred: true}),
+		],
+		[{bundleId: 'bundle', threadIds: ['member-plain', 'member-starred']}],
+		{rules: []},
+		starredFirstComparator,
+	);
+
+	const others = groups.find((group) => group.label === 'Others');
+	assert.deepEqual(itemIdsOf(others), ['bundle', 'newest']);
+});
+
+test('groupThreads lists a starred bundle in the "Starred" group', () => {
+	const groups = groupThreads(
+		[thread({threadId: 'a'}), thread({threadId: 'b', starred: true})],
+		[{bundleId: 'bundle', threadIds: ['a', 'b']}],
+		{rules: []},
+		() => 0,
+	);
+
+	assert.deepEqual(groups.map((group) => [group.label, itemIdsOf(group)]), [['Starred', ['bundle']], ['Others', ['bundle']]]);
+});
+
+test('groupThreads shows a starred "when I have time" thread in "Starred" and at the top of its "When I Have Time" group', () => {
+	const comparator = (a, b) => Number(b.starred) - Number(a.starred);
+	const groups = groupThreads(
+		[
+			thread({threadId: 'deferred', visibility: 'when-i-have-time'}),
+			thread({threadId: 'deferred-starred', visibility: 'when-i-have-time', starred: true}),
+		],
+		[],
+		{rules: []},
+		comparator,
+	);
+
+	assert.deepEqual(groups.map((group) => [group.label, itemIdsOf(group)]), [
+		['Starred', ['deferred-starred']],
+		['Others - When I Have Time', ['deferred-starred', 'deferred']],
+	]);
+});
+
+test('groupThreads sorts shortest-first groups starred first, then by read time', () => {
+	const groups = groupThreads(
+		[
+			thread({threadId: 'short', totalTimeToReadSeconds: 10}),
+			thread({threadId: 'long-starred', totalTimeToReadSeconds: 90, starred: true}),
+			thread({threadId: 'short-starred', totalTimeToReadSeconds: 20, starred: true}),
+			thread({threadId: 'long', totalTimeToReadSeconds: 80}),
+		],
+		[],
+		{rules: [{name: 'Quick', priority: 1, sortType: 'shortest', conditions: [{type: 'subject', value: 'quick'}]}]},
+		() => 0,
+	);
+
+	const quick = groups.find((group) => group.label === 'Quick');
+	assert.deepEqual(itemIdsOf(quick), ['short-starred', 'long-starred', 'short', 'long']);
+});
+
+test('groupThreads lists a starred thread once when a rule is also named "Starred"', () => {
+	const groups = groupThreads(
+		[thread({threadId: 'a', subject: 'quick', starred: true})],
+		[],
+		{rules: [{name: 'Starred', priority: 1, sortType: 'mostRecent', conditions: [{type: 'subject', value: 'quick'}]}]},
+		() => 0,
+	);
+
+	assert.deepEqual(groups.map((group) => [group.label, itemIdsOf(group)]), [['Starred', ['a']]]);
 });

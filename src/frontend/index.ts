@@ -12,7 +12,7 @@ import { mountThreadViewerIsland } from './thread_viewer_island.js';
 import type { ThreadViewerAdapter } from './thread_viewer_island.js';
 import type { RenderMode, SenderRenderModes, TrustedImageSenders } from '../server/types/config.js';
 import type { Notify } from './island_manager.js';
-import type { GroupingRulesConfig, NoReplyNeededPayload, ThreadGroup, ThreadOpenPayload, ThreadRowItem } from './thread_grouping.js';
+import type { GroupingRulesConfig, NoReplyNeededPayload, SetStarredPayload, ThreadGroup, ThreadOpenPayload, ThreadRowItem } from './thread_grouping.js';
 import type { GroupingRulesDebugIsland } from './grouping_rules_debug_island.js';
 
 export function mountGroupingRulesSettings({ container, onSaved }: {
@@ -123,6 +123,7 @@ interface FrontendApi {
 		onOpenLaterPicker: (payload: { threadId: string; subject: string }) => void;
 		onOpenLaterPickerForBundle: (payload: { bundleId: string }) => void;
 		onOpenThread: (payload: ThreadOpenPayload) => void;
+		onSetStarred: (payload: SetStarredPayload) => void;
 		onUngroup: (bundleId: string) => void;
 	}): {
 		setGroups(groups: readonly ThreadGroup[]): void;

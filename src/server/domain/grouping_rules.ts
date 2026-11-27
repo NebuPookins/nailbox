@@ -1,6 +1,6 @@
 import type {ThreadSortInfo} from '../../../models/hide_until.js';
 import type {AppConfig} from '../types/config.js';
-import {AWAITING_REPLY_GROUP, groupLabelsFor, WHEN_I_HAVE_TIME_SUFFIX, type GroupingRule, type GroupingRulesConfig} from '../types/grouping_rules.js';
+import {AWAITING_REPLY_GROUP, groupLabelsFor, STARRED_GROUP, WHEN_I_HAVE_TIME_SUFFIX, type GroupingRule, type GroupingRulesConfig} from '../types/grouping_rules.js';
 import type {ThreadSummaryDto, BundleSummaryDto, ThreadRowItem, ThreadGroupDto} from '../types/thread.js';
 import type {BundleDto} from '../types/bundle.js';
 import {isInInbox, normalizeGroupingRulesConfig} from '../validation/contracts.js';
@@ -60,6 +60,7 @@ export function buildBundleSummary(bundle: BundleDto, memberThreads: ThreadSumma
 		totalTimeToReadSeconds,
 		recentMessageReadTimeSeconds: latestThread.recentMessageReadTimeSeconds,
 		awaitingReply: memberThreads.some((thread) => thread.awaitingReply),
+		starred: memberThreads.some((thread) => thread.starred),
 	};
 }
 
@@ -90,13 +91,19 @@ function itemMatchesRule(item: ThreadRowItem, rule: GroupingRule): boolean {
 	return item.memberThreads.some((thread) => threadMatchesRule(thread, rule));
 }
 
+/** Starred items first; 0 if both or neither are starred. */
+function starredFirst(a: ThreadRowItem, b: ThreadRowItem): number {
+	return Number(b.starred) - Number(a.starred);
+}
+
 /**
  * What the hide-until comparator ranks an item by. Hide-untils are recorded
- * per thread, never per bundle, so a bundle ranks as its representative member.
+ * per thread, never per bundle, so a bundle ranks as its representative member,
+ * but is starred when any member is.
  */
 function sortKeyOf(item: ThreadRowItem): ThreadSortInfo {
 	const {threadId, lastUpdated} = item.type === 'bundle' ? representativeMember(item.memberThreads) : item;
-	return {threadId, lastUpdated};
+	return {threadId, lastUpdated, starred: item.starred};
 }
 
 /**
@@ -154,8 +161,11 @@ export function groupThreads(
 
 	allItems.forEach((item) => {
 		const matchedRuleNames = groupingRules.rules.filter((rule) => itemMatchesRule(item, rule)).map((rule) => rule.name);
-		const usualLabels = showsInUsualGroups(item) ? groupLabelsFor(item.visibility === 'when-i-have-time', matchedRuleNames) : [];
-		[...usualLabels, ...(item.awaitingReply ? [AWAITING_REPLY_GROUP] : [])].forEach((key) => {
+		const usualLabels = showsInUsualGroups(item)
+			? [...(item.starred ? [STARRED_GROUP] : []), ...groupLabelsFor(item.visibility === 'when-i-have-time', matchedRuleNames)]
+			: [];
+		// A rule may share a name with "Starred" or "Awaiting reply"; list the item there once.
+		new Set([...usualLabels, ...(item.awaitingReply ? [AWAITING_REPLY_GROUP] : [])]).forEach((key) => {
 			(groupedItems[key] ??= []).push(item);
 		});
 	});
@@ -173,7 +183,7 @@ export function groupThreads(
 		// mail in one group can't crowd the others out.
 		const mostRelevantItems = [...groupedItems[group]].sort(itemComparator).slice(0, maxItemsPerGroup);
 		const sortedItems = sortType === 'shortest'
-			? mostRelevantItems.sort((a, b) => a.totalTimeToReadSeconds - b.totalTimeToReadSeconds)
+			? mostRelevantItems.sort((a, b) => starredFirst(a, b) || a.totalTimeToReadSeconds - b.totalTimeToReadSeconds)
 			: mostRelevantItems;
 
 		const threadItems = sortedItems.filter((item): item is ThreadSummaryDto => item.type !== 'bundle');
@@ -193,9 +203,11 @@ export function groupThreads(
 		groupPriority[rule.name] = rule.priority;
 	});
 
-	// Groups without a rule priority (such as "Others") come first, then
-	// "Awaiting reply", then the rules' groups by priority.
-	const sectionOf = (label: string): number => (label === AWAITING_REPLY_GROUP ? 1 : Object.hasOwn(groupPriority, label) ? 2 : 0);
+	// "Starred" comes first, then groups without a rule priority (such as
+	// "Others"), then "Awaiting reply", then the rules' groups by priority.
+	const sectionOf = (label: string): number => (
+		label === STARRED_GROUP ? -1 : label === AWAITING_REPLY_GROUP ? 1 : Object.hasOwn(groupPriority, label) ? 2 : 0
+	);
 	orderedGroupThreads.sort((groupA, groupB) => {
 		const labelA = groupA.label.replace(WHEN_I_HAVE_TIME_SUFFIX, '');
 		const labelB = groupB.label.replace(WHEN_I_HAVE_TIME_SUFFIX, '');

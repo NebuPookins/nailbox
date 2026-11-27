@@ -435,3 +435,85 @@ test('thread archive route does not announce a change when the cached thread sur
 
 	assert.deepEqual(notifications, []);
 });
+
+/** Registers the routes with a Gmail fake that records requests and answers thread fetches with `gmailThread`. */
+function registerWithRecordingGmail(gmailThread) {
+	const app = createFakeApp();
+	const gmailRequests = [];
+	const savedPayloads = [];
+	const notifications = [];
+	registerThreadActionRoutes(app, {
+		lastRefresheds: {},
+		logger: { error() {}, info() {}, warn() {} },
+		notifyThreadsChanged(reason) {
+			notifications.push(reason);
+		},
+		threadRepository: {
+			readDeletionCount() {
+				return 0;
+			},
+		},
+		threadService: {
+			async saveThreadPayload({ threadPayload }) {
+				savedPayloads.push(threadPayload);
+				return { status: 200, changed: true };
+			},
+		},
+		async withGmailApi(_res, callback) {
+			return callback(async (request) => {
+				gmailRequests.push(request);
+				return request.method === 'POST' ? {} : gmailThread;
+			});
+		},
+	});
+	return { app, gmailRequests, savedPayloads, notifications };
+}
+
+test('thread star route stars only the latest message that is not a draft or trashed, then refreshes the thread', async () => {
+	const gmailThread = {
+		id: 'abc123',
+		messages: [
+			{ id: 'first', labelIds: ['INBOX'] },
+			{ id: 'latest', labelIds: ['INBOX'] },
+			{ id: 'draft', labelIds: ['DRAFT'] },
+			{ id: 'trashed', labelIds: ['TRASH'] },
+		],
+	};
+	const { app, gmailRequests, savedPayloads, notifications } = registerWithRecordingGmail(gmailThread);
+	const res = createFakeResponse();
+
+	await findPostHandler(app, '/^\\/api\\/threads\\/([a-z0-9]+)\\/star$/')({ params: ['abc123'] }, res);
+
+	const modifications = gmailRequests.filter((request) => request.method === 'POST');
+	assert.deepEqual(modifications.map(({ path, json }) => ({ path, json })), [
+		{ path: '/messages/latest/modify', json: { addLabelIds: ['STARRED'] } },
+	]);
+	assert.equal(savedPayloads.length, 1);
+	assert.deepEqual(notifications, ['thread-refresh']);
+	assert.equal(res.sentStatus, 200);
+});
+
+test('thread unstar route removes the star from every message, then refreshes the thread', async () => {
+	const { app, gmailRequests, savedPayloads, notifications } = registerWithRecordingGmail({ id: 'abc123', messages: [] });
+	const res = createFakeResponse();
+
+	await findPostHandler(app, '/^\\/api\\/threads\\/([a-z0-9]+)\\/unstar$/')({ params: ['abc123'] }, res);
+
+	const modifications = gmailRequests.filter((request) => request.method === 'POST');
+	assert.deepEqual(modifications.map(({ path, json }) => ({ path, json })), [
+		{ path: '/threads/abc123/modify', json: { removeLabelIds: ['STARRED'] } },
+	]);
+	assert.equal(savedPayloads.length, 1);
+	assert.deepEqual(notifications, ['thread-refresh']);
+	assert.equal(res.sentStatus, 200);
+});
+
+test('thread star route fails without changing Gmail when the thread has no message to star', async () => {
+	const { app, gmailRequests } = registerWithRecordingGmail({ id: 'abc123', messages: [{ id: 'draft', labelIds: ['DRAFT'] }] });
+	const res = createFakeResponse();
+
+	await findPostHandler(app, '/^\\/api\\/threads\\/([a-z0-9]+)\\/star$/')({ params: ['abc123'] }, res);
+
+	assert.equal(gmailRequests.filter((request) => request.method === 'POST').length, 0);
+	assert.equal(res.sentStatus, 500);
+});

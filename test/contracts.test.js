@@ -117,6 +117,27 @@ test('normalizeThreadSummaryDto validates response shape', () => {
 	assert.equal(summary.receivers[0].email, 'bob@example.com');
 });
 
+test('normalizeThreadSummaryDto marks a thread starred when it has the STARRED label', () => {
+	const summaryWithLabels = (labelIds) => normalizeThreadSummaryDto({
+		threadId: 't1',
+		senders: [],
+		receivers: [],
+		lastUpdated: 1,
+		subject: 'Hi',
+		snippet: null,
+		messageIds: ['m1'],
+		labelIds,
+		visibility: 'updated',
+		isWhenIHaveTime: false,
+		totalTimeToReadSeconds: 30,
+		recentMessageReadTimeSeconds: 15,
+		awaitingReply: false,
+	});
+
+	assert.equal(summaryWithLabels(['INBOX', 'STARRED']).starred, true);
+	assert.equal(summaryWithLabels(['INBOX']).starred, false);
+});
+
 test('normalizeThreadMessageDto validates attachment shape', () => {
 	const message = normalizeThreadMessageDto({
 		deleted: false,

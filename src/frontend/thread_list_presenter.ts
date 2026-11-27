@@ -32,10 +32,26 @@ export function formatGroupReadTimeStats(items: readonly ThreadRowItem[]): strin
 export function getThreadMainDisplayedLabelIds(thread: ThreadData): string[] {
 	return (thread.labelIds || []).filter(function(labelId) {
 		return labelId !== 'INBOX' &&
+			labelId !== 'STARRED' &&
 			labelId !== 'UNREAD' &&
 			labelId !== 'SENT' &&
 			labelId !== 'TRASH';
 	});
+}
+
+/**
+ * Quick Deal's order: items not deferred "when I have time" first, then
+ * those that are; within each, starred items first, then by recent read time.
+ */
+export function quickDealOrder(items: readonly ThreadRowItem[]): ThreadRowItem[] {
+	const byStarThenRecentReadTime = (a: ThreadRowItem, b: ThreadRowItem): number =>
+		Number(b.starred) - Number(a.starred) ||
+		a.recentMessageReadTimeSeconds - b.recentMessageReadTimeSeconds;
+	const isDeferred = (item: ThreadRowItem): boolean => item.visibility === 'when-i-have-time';
+	return [
+		...items.filter((item) => !isDeferred(item)).sort(byStarThenRecentReadTime),
+		...items.filter(isDeferred).sort(byStarThenRecentReadTime),
+	];
 }
 
 export function getLabelName(labelId: string, labels: Label[]): string | undefined {

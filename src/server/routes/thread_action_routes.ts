@@ -115,10 +115,18 @@ export default function registerThreadActionRoutes(app: Application, dependencie
 		}
 	});
 
-	app.post(/^\/api\/threads\/([a-z0-9]+)\/refresh$/, async function(req: Request, res: Response) {
-		const threadId = req.params[0];
+	/**
+	 * Runs `changeFirst` (if given) against Gmail, then refreshes the cached
+	 * copy of the thread from Gmail. Responds with the refresh's status.
+	 */
+	async function refreshThreadAndRespond(
+		res: Response,
+		threadId: string,
+		changeFirst?: (gmailRequest: any) => Promise<unknown>,
+	): Promise<void> {
 		try {
 			const refreshResult = await withGmailApi(res, async (gmailRequest: any) => {
+				await changeFirst?.(gmailRequest);
 				return refreshSingleThreadFromGmail({
 					gmailRequest,
 					threadId,
@@ -139,6 +147,10 @@ export default function registerThreadActionRoutes(app: Application, dependencie
 			logger.error(util.inspect(error));
 			res.sendStatus(500);
 		}
+	}
+
+	app.post(/^\/api\/threads\/([a-z0-9]+)\/refresh$/, async function(req: Request, res: Response) {
+		await refreshThreadAndRespond(res, req.params[0]);
 	});
 
 	app.post(/^\/api\/threads\/([a-z0-9]+)\/trash$/, async function(req: Request, res: Response) {
@@ -268,6 +280,40 @@ export default function registerThreadActionRoutes(app: Application, dependencie
 	app.post(/^\/api\/threads\/([a-z0-9]+)\/unspam$/, async function(req: Request, res: Response) {
 		const threadId = req.params[0];
 		await restoreThreadToInboxAndCache(res, threadId, {removeLabelIds: ['SPAM'], addLabelIds: ['INBOX']});
+	});
+
+	// Like Gmail's web UI, starring a thread stars only its latest message
+	// (drafts and trashed messages aside), while unstarring removes the star
+	// from every message.
+	const isStarrable = (message: {labelIds?: string[]}): boolean =>
+		!(message.labelIds ?? []).some((labelId) => labelId === 'DRAFT' || labelId === 'TRASH');
+	app.post(/^\/api\/threads\/([a-z0-9]+)\/star$/, async function(req: Request, res: Response) {
+		const threadId = req.params[0];
+		await refreshThreadAndRespond(res, threadId, async (gmailRequest) => {
+			// Gmail's copy, not the cache, which may lack a reply that just arrived.
+			const gmailThread = await gmailRequest({
+				path: `/threads/${threadId}`,
+				query: {format: 'minimal'},
+			});
+			const latestMessage = (gmailThread.messages ?? []).findLast(isStarrable);
+			if (latestMessage === undefined) {
+				throw new Error(`Thread ${threadId} has no message to star.`);
+			}
+			await gmailRequest({
+				method: 'POST',
+				path: `/messages/${latestMessage.id}/modify`,
+				json: {addLabelIds: ['STARRED']},
+			});
+		});
+	});
+
+	app.post(/^\/api\/threads\/([a-z0-9]+)\/unstar$/, async function(req: Request, res: Response) {
+		const threadId = req.params[0];
+		await refreshThreadAndRespond(res, threadId, (gmailRequest) => gmailRequest({
+			method: 'POST',
+			path: `/threads/${threadId}/modify`,
+			json: {removeLabelIds: ['STARRED']},
+		}));
 	});
 
 	app.post('/api/threads/messages/send', async function(req: Request, res: Response) {

@@ -30,6 +30,8 @@ export interface ThreadSummary {
 	recentMessageReadTimeSeconds: number;
 	/** Raised by the follow-up reminder: nobody replied to my latest message in time. */
 	awaitingReply: boolean;
+	/** Whether any message has Gmail's star. */
+	starred: boolean;
 }
 
 export interface BundleSummary {
@@ -47,6 +49,8 @@ export interface BundleSummary {
 	recentMessageReadTimeSeconds: number;
 	/** Whether any member is awaiting a reply. */
 	awaitingReply: boolean;
+	/** Whether any member is starred; the bundle itself can't be starred. */
+	starred: boolean;
 }
 
 export type ThreadRowItem = ThreadSummary | BundleSummary;
@@ -67,6 +71,12 @@ export interface NoReplyNeededPayload {
 	threadId: string;
 	/** A thread outside the inbox leaves the list; one in it stays in its usual group. */
 	inInbox: boolean;
+}
+
+/** Which thread's star was clicked, and whether it should now be starred. */
+export interface SetStarredPayload {
+	threadId: string;
+	starred: boolean;
 }
 
 export interface ThreadGroup {

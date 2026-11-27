@@ -16,6 +16,9 @@ export interface GroupingRulesConfig {
 
 export const WHEN_I_HAVE_TIME_SUFFIX = ' - When I Have Time';
 
+/** The group every starred item is also shown in, above all other groups. */
+export const STARRED_GROUP = 'Starred';
+
 /** The group raised follow-up reminders are shown in, between "Others" and the rules' groups. */
 export const AWAITING_REPLY_GROUP = 'Awaiting reply';
 

@@ -56,13 +56,15 @@ export interface ThreadSummaryDto {
 	recentMessageReadTimeSeconds: number;
 	/** Raised by the follow-up reminder: my latest message got no reply in time. */
 	awaitingReply: boolean;
+	/** Whether any message has Gmail's star (the STARRED label). */
+	starred: boolean;
 }
 
 /**
  * The parts of a thread's summary that don't depend on the time, on
  * hideUntils or on follow-up choices, plus what the follow-up reminder needs.
  */
-export type ThreadSummaryFields = Omit<ThreadSummaryDto, 'visibility' | 'isWhenIHaveTime' | 'awaitingReply'> & {
+export type ThreadSummaryFields = Omit<ThreadSummaryDto, 'visibility' | 'isWhenIHaveTime' | 'awaitingReply' | 'starred'> & {
 	followUpFacts: FollowUpFacts | null;
 };
 
@@ -82,6 +84,8 @@ export interface BundleSummaryDto {
 	recentMessageReadTimeSeconds: number;
 	/** Whether any member is awaiting a reply, which shows the whole bundle in "Awaiting reply". */
 	awaitingReply: boolean;
+	/** Whether any member is starred, which shows the whole bundle in "Starred". */
+	starred: boolean;
 }
 
 export type ThreadRowItem = ThreadSummaryDto | BundleSummaryDto;

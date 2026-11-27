@@ -6,6 +6,7 @@ import {
 	formatReadTime,
 	getLabelName,
 	getThreadMainDisplayedLabelIds,
+	quickDealOrder,
 } from '../src/frontend/thread_list_presenter.js';
 
 test('formatReadTime handles seconds and minutes', () => {
@@ -39,4 +40,26 @@ test('formatGroupReadTimeStats handles empty and single-item groups', () => {
 		formatGroupReadTimeStats([{threadId: 'a', totalTimeToReadSeconds: 45, recentMessageReadTimeSeconds: 45}]),
 		'1 item · Total: 45 sec read · Recent: 45 sec read',
 	);
+});
+
+test('getThreadMainDisplayedLabelIds leaves out STARRED, which shows as a star instead', () => {
+	assert.deepEqual(getThreadMainDisplayedLabelIds({labelIds: ['STARRED', 'Label_1']}), ['Label_1']);
+});
+
+test('quickDealOrder puts starred items first within the normal and "when I have time" sections', () => {
+	const item = (threadId, recentMessageReadTimeSeconds, {starred = false, deferred = false} = {}) => ({
+		threadId,
+		starred,
+		visibility: deferred ? 'when-i-have-time' : 'updated',
+		recentMessageReadTimeSeconds,
+	});
+	const ordered = quickDealOrder([
+		item('deferred-starred', 1, {starred: true, deferred: true}),
+		item('quick', 5),
+		item('slow-starred', 90, {starred: true}),
+		item('deferred', 1, {deferred: true}),
+		item('quick-starred', 10, {starred: true}),
+	]);
+
+	assert.deepEqual(ordered.map((entry) => entry.threadId), ['quick-starred', 'slow-starred', 'quick', 'deferred-starred', 'deferred']);
 });

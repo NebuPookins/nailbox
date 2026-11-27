@@ -438,6 +438,17 @@ function renderSetupNeededState(message?: string): void {
 		onOpenLaterPickerForThread: function(threadSummary) { threadListController.openLaterPicker(threadSummary); },
 		onOpenLabelPickerForThread: function(threadSummary) { threadListController.openLabelPicker(threadSummary); },
 		onOpenThread: function(threadSummary) { threadListController.openThread(threadSummary); },
+		onSetStarred: async function({ threadId, starred }) {
+			var updateMsg = messengerGetter().info((starred ? 'Starring' : 'Unstarring') + ' thread ' + threadId + '...');
+			const result = await (starred ? appApi.starThread(threadId) : appApi.unstarThread(threadId));
+			if (!result.ok) {
+				updateMsg.update({ type: 'error', message: result.error.message || ('Failed to ' + (starred ? 'star' : 'unstar') + ' thread.') });
+				return;
+			}
+			// The server only broadcasts when the cached copy changed, so refresh regardless.
+			refreshThreadList();
+			updateMsg.update({ type: 'success', message: starred ? 'Thread starred.' : 'Thread unstarred.' });
+		},
 		onCreateBundle: async function(threadIds: string[]) {
 			const result = await appApi.createBundle(threadIds);
 			if (!result.ok) {
