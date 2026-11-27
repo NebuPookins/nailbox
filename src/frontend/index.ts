@@ -126,7 +126,7 @@ interface FrontendApi {
 		onSetStarred: (payload: SetStarredPayload) => void;
 		onUngroup: (bundleId: string) => void;
 	}): {
-		setGroups(groups: readonly ThreadGroup[]): void;
+		setGroups(groups: readonly ThreadGroup[], pendingStarThreadIds: ReadonlySet<string>): void;
 		setLabels(labels: Array<{ id: string; name: string }>): void;
 	};
 	mountThreadViewerIsland(opts: {

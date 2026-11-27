@@ -14,12 +14,14 @@ import { createThreadUpdatesSocket } from './thread_updates_socket.js';
 import { type GroupingRulesConfig, type ThreadOpenPayload } from './thread_grouping.js';
 import {
 	initialThreadListState,
-	removalConfirmed,
-	removalFailed,
-	removalStarted,
+	changeConfirmed,
+	changeFailed,
+	changeStarted,
+	pendingStarThreadIds,
 	snapshotReceived,
 	snapshotRequested,
 	visibleGroups,
+	type PendingEffect,
 	type RemovalTarget,
 } from './thread_list_state.js';
 import type { Result, ThreadDataResponse } from './api.js';
@@ -82,7 +84,7 @@ document.addEventListener('DOMContentLoaded', function() {
 	var pendingThreadRefresh = false;
 	// Only ever reassigned to the result of a thread_list_state transition.
 	var threadListState = initialThreadListState();
-	var nextRemovalNumber = 0;
+	var nextChangeNumber = 0;
 
 	String.prototype.hashCode = function(this: string): number {
 		var hash = 0;
@@ -198,32 +200,38 @@ function renderSetupNeededState(message?: string): void {
 		const groups = visibleGroups(threadListState);
 		var islandState = islands.ensureThreadListIsland();
 		if (islandState) {
-			islandState.instance.setGroups(groups);
+			islandState.instance.setGroups(groups, pendingStarThreadIds(threadListState));
 		}
 		authShellIsland.showThreadListState(groups.length === 0);
 	}
 
 	/**
-	 * Hides the target immediately, then keeps it hidden or shows it again depending on how the request ends.
+	 * Shows the effect immediately, then keeps it or reverts depending on how the request ends.
 	 * A rejected request counts as a failure and is rethrown.
 	 */
-	async function withRemoval<T>(target: RemovalTarget, request: () => Promise<Result<T>>): Promise<Result<T>> {
-		nextRemovalNumber += 1;
-		const removalId = 'removal-' + nextRemovalNumber;
-		threadListState = removalStarted(threadListState, removalId, target);
+	async function withPendingChange<T>(effect: PendingEffect, request: () => Promise<Result<T>>): Promise<Result<T>> {
+		nextChangeNumber += 1;
+		const changeId = 'change-' + nextChangeNumber;
+		threadListState = changeStarted(threadListState, changeId, effect);
 		renderThreadList();
 		try {
 			const result = await request();
 			threadListState = result.ok
-				? removalConfirmed(threadListState, removalId)
-				: removalFailed(threadListState, removalId);
+				? changeConfirmed(threadListState, changeId)
+				: changeFailed(threadListState, changeId);
 			renderThreadList();
 			return result;
 		} catch (error) {
-			threadListState = removalFailed(threadListState, removalId);
+			console.error('Pending change request threw', { effect }, error);
+			threadListState = changeFailed(threadListState, changeId);
 			renderThreadList();
 			throw error;
 		}
+	}
+
+	/** Hides the target immediately; see withPendingChange. */
+	function withRemoval<T>(target: RemovalTarget, request: () => Promise<Result<T>>): Promise<Result<T>> {
+		return withPendingChange({ kind: 'remove', target }, request);
 	}
 
 	async function updateUiWithThreadsFromServer(updateMessenger: MsgHandle): Promise<void> {
@@ -440,7 +448,7 @@ function renderSetupNeededState(message?: string): void {
 		onOpenThread: function(threadSummary) { threadListController.openThread(threadSummary); },
 		onSetStarred: async function({ threadId, starred }) {
 			var updateMsg = messengerGetter().info((starred ? 'Starring' : 'Unstarring') + ' thread ' + threadId + '...');
-			const result = await (starred ? appApi.starThread(threadId) : appApi.unstarThread(threadId));
+			const result = await withPendingChange({ kind: 'set-starred', threadId, starred }, function() { return starred ? appApi.starThread(threadId) : appApi.unstarThread(threadId); });
 			if (!result.ok) {
 				updateMsg.update({ type: 'error', message: result.error.message || ('Failed to ' + (starred ? 'star' : 'unstar') + ' thread.') });
 				return;

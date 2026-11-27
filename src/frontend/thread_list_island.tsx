@@ -80,10 +80,13 @@ function AwaitingReplyIcon() {
 // Body text color rather than Gmail's gold: gold is hard to tell filled from
 // outlined on the yellow background of updated threads.
 const STAR_STYLE = {marginRight: '6px', color: 'var(--bs-body-color)'};
+const STAR_PENDING_STYLE = { ...STAR_STYLE, opacity: 0.5 };
 
 /** A thread's star; clicking it stars or unstars the thread. */
-function StarToggle({ threadId, starred, onSetStarred }: { threadId: string; starred: boolean; onSetStarred: (payload: SetStarredPayload) => void }) {
-	const title = starred ? 'Unstar' : 'Star';
+function StarToggle({ threadId, starred, pending, onSetStarred }: { threadId: string; starred: boolean; pending: boolean; onSetStarred: (payload: SetStarredPayload) => void }) {
+	const pendingTitle = starred ? 'Starring…' : 'Unstarring…';
+	const idleTitle = starred ? 'Unstar' : 'Star';
+	const title = pending ? pendingTitle : idleTitle;
 	return (
 		<button
 			type="button"
@@ -91,8 +94,10 @@ function StarToggle({ threadId, starred, onSetStarred }: { threadId: string; sta
 			title={title}
 			aria-label={title}
 			aria-pressed={starred}
-			style={STAR_STYLE}
-			onClick={function(e) { e.stopPropagation(); onSetStarred({ threadId: threadId, starred: !starred }); }}
+			style={pending ? STAR_PENDING_STYLE : STAR_STYLE}
+			aria-disabled={pending}
+			// Ignored while pending: a second request racing the first could land on the server out of order.
+			onClick={function(e) { e.stopPropagation(); if (!pending) { onSetStarred({ threadId: threadId, starred: !starred }); } }}
 		>
 			<span className={starred ? 'bi bi-star-fill' : 'bi bi-star'}></span>
 		</button>
@@ -116,6 +121,8 @@ function isInInbox(thread: ThreadSummary): boolean {
 interface ThreadRowProps {
 	thread: ThreadSummary;
 	labels: LabelInfo[];
+	/** A star change for this thread is awaiting the server's answer. */
+	starPending: boolean;
 	isRemoving: boolean;
 	/** Offer "No reply needed": the row is raised and shown in "Awaiting reply". */
 	showNoReplyNeeded: boolean;
@@ -165,7 +172,7 @@ function useCollapseWhileRemoving(rowRef: React.RefObject<HTMLDivElement | null>
 	}, [isRemoving]);
 }
 
-function ThreadRow({ thread, labels, isRemoving, showNoReplyNeeded, showCheckbox, isSelected, onAddSenderRule, onArchive, onDelete, onMarkSpam, onNoReplyNeeded, onOpenLaterPicker, onOpenLabelPicker, onOpenThread, onSetStarred, onToggleSelect, onDebugGrouping }: ThreadRowProps) {
+function ThreadRow({ thread, labels, starPending, isRemoving, showNoReplyNeeded, showCheckbox, isSelected, onAddSenderRule, onArchive, onDelete, onMarkSpam, onNoReplyNeeded, onOpenLaterPicker, onOpenLabelPicker, onOpenThread, onSetStarred, onToggleSelect, onDebugGrouping }: ThreadRowProps) {
 	const rowRef = useRef<HTMLDivElement>(null);
 
 	useCollapseWhileRemoving(rowRef, isRemoving);
@@ -212,7 +219,7 @@ function ThreadRow({ thread, labels, isRemoving, showNoReplyNeeded, showCheckbox
 							style={{marginRight: '8px'}}
 						/>
 					) : null}
-					<StarToggle threadId={thread.threadId} starred={thread.starred} onSetStarred={onSetStarred} />
+					<StarToggle threadId={thread.threadId} starred={thread.starred} pending={starPending} onSetStarred={onSetStarred} />
 					{thread.awaitingReply ? <AwaitingReplyIcon /> : null}
 					<strong>From&nbsp;</strong>
 					<SenderSummary
@@ -549,6 +556,7 @@ function GroupNav({ groups, onSelectGroup }: GroupNavProps) {
 interface ThreadListAppProps {
 	groups: readonly ThreadGroup[];
 	labels: LabelInfo[];
+	pendingStarThreadIds: ReadonlySet<string>;
 	removingThreadIds: Set<string>;
 	removingBundleIds: Set<string>;
 	onAddSenderRule: (senderEmail: string) => void;
@@ -569,7 +577,7 @@ interface ThreadListAppProps {
 	onDebugGrouping: (item: ThreadRowItem) => void;
 }
 
-function ThreadListApp({ groups, labels, removingThreadIds, removingBundleIds, onAddSenderRule, onArchive, onDelete, onMarkSpam, onNoReplyNeeded, onOpenLaterPicker, onOpenLabelPicker, onOpenThread, onSetStarred, onCreateBundle, onEditBundle, onArchiveBundle, onOpenLaterPickerForBundle, onOpenLabelPickerForBundle, onUngroup, onDebugGrouping }: ThreadListAppProps) {
+function ThreadListApp({ groups, labels, pendingStarThreadIds, removingThreadIds, removingBundleIds, onAddSenderRule, onArchive, onDelete, onMarkSpam, onNoReplyNeeded, onOpenLaterPicker, onOpenLabelPicker, onOpenThread, onSetStarred, onCreateBundle, onEditBundle, onArchiveBundle, onOpenLaterPickerForBundle, onOpenLabelPickerForBundle, onUngroup, onDebugGrouping }: ThreadListAppProps) {
 	const [selectionMode, setSelectionMode] = useState(false);
 	const [selectedThreadIds, setSelectedThreadIds] = useState<Set<string>>(new Set());
 	const [selectedMergeBundleIds, setSelectedMergeBundleIds] = useState<Set<string>>(new Set());
@@ -710,6 +718,7 @@ function ThreadListApp({ groups, labels, removingThreadIds, removingBundleIds, o
 								key={thread.threadId}
 								thread={thread}
 								labels={labels}
+								starPending={pendingStarThreadIds.has(thread.threadId)}
 								isRemoving={removingThreadIds.has(thread.threadId)}
 								showNoReplyNeeded={inAwaitingReplyGroup && thread.awaitingReply}
 								showCheckbox={isEditingThisBundle}
@@ -738,6 +747,7 @@ function ThreadListApp({ groups, labels, removingThreadIds, removingBundleIds, o
 				key={thread.threadId}
 				thread={thread}
 				labels={labels}
+				starPending={pendingStarThreadIds.has(thread.threadId)}
 				isRemoving={removingThreadIds.has(thread.threadId)}
 				showNoReplyNeeded={inAwaitingReplyGroup && thread.awaitingReply}
 				showCheckbox={selectionMode && !isBundled}
@@ -840,6 +850,7 @@ export function mountThreadListIsland({ container, onAddSenderRule, onArchive, o
 	/** Rows that left the latest groups and are still animating out, by animatingRowKey. */
 	let animatingRows: ReadonlyMap<string, AnimatingRow> = new Map();
 	let nextAnimationToken = 0;
+	let latestPendingStarThreadIds: ReadonlySet<string> = new Set();
 	let labels: LabelInfo[] = [];
 
 	function render() {
@@ -847,6 +858,7 @@ export function mountThreadListIsland({ container, onAddSenderRule, onArchive, o
 			<ThreadListApp
 				groups={groupsWithAnimatingRows(latestGroups, animatingRows)}
 				labels={labels}
+				pendingStarThreadIds={latestPendingStarThreadIds}
 				removingThreadIds={animatingIds('thread')}
 				removingBundleIds={animatingIds('bundle')}
 				onAddSenderRule={onAddSenderRule}
@@ -888,7 +900,7 @@ export function mountThreadListIsland({ container, onAddSenderRule, onArchive, o
 		 * Replaces the list contents. Rows that were on screen and are absent from the new groups
 		 * play the removal animation before they are dropped; rows that come back just show.
 		 */
-		setGroups: function(newGroups: readonly ThreadGroup[]) {
+		setGroups: function(newGroups: readonly ThreadGroup[], newPendingStarThreadIds: ReadonlySet<string>) {
 			const displayedBefore = groupsWithAnimatingRows(latestGroups, animatingRows);
 			const stillGone = new Map(goneItems(displayedBefore, newGroups).map(function(row) {
 				return [animatingRowKey(row), row];
@@ -902,6 +914,7 @@ export function mountThreadListIsland({ container, onAddSenderRule, onArchive, o
 					return [key, { ...row, token: nextAnimationToken }];
 				});
 			latestGroups = newGroups;
+			latestPendingStarThreadIds = newPendingStarThreadIds;
 			animatingRows = new Map([...kept, ...started]);
 			render();
 			started.forEach(function([key, row]) {

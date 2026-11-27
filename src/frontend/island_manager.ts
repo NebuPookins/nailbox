@@ -49,7 +49,7 @@ interface LabelPickerIsland {
 }
 
 interface ThreadListIsland {
-	setGroups(groups: readonly ThreadGroup[]): void;
+	setGroups(groups: readonly ThreadGroup[], pendingStarThreadIds: ReadonlySet<string>): void;
 	setLabels(labels: LabelData[]): void;
 }
 
@@ -372,7 +372,7 @@ export function createIslandManager({
 	function clearThreadList() {
 		var islandState = ensureThreadListIsland();
 		if (islandState) {
-			islandState.instance.setGroups([]);
+			islandState.instance.setGroups([], new Set());
 		}
 	}
 
