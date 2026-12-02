@@ -60,9 +60,13 @@ function lowerCaseEmails(people: ReadonlyArray<{email?: string | undefined} | nu
 	return people.flatMap((person) => (person?.email ? [person.email.toLowerCase()] : []));
 }
 
-/** Null if I never wrote in the thread. */
+/**
+ * Null if I never wrote in the thread. Deleted (trashed) messages are
+ * ignored: deleting my latest message, or the whole thread, says the matter
+ * is done, so it needs no further reminders.
+ */
 export function followUpFactsOf(messages: readonly FollowUpMessage[]): FollowUpFacts | null {
-	const chronological = messages.toSorted((a, b) => a.timestamp() - b.timestamp());
+	const chronological = messages.filter((message) => !message.labelIds().includes('TRASH')).toSorted((a, b) => a.timestamp() - b.timestamp());
 	const latestSent = chronological.findLast(isMyMessage);
 	if (latestSent === undefined) {
 		return null;

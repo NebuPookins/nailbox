@@ -323,3 +323,24 @@ test('a choice whose save fails is undone', async () => {
 	await assert.rejects(repository.markNoReplyNeeded('t1', 's1'), /disk full/);
 	assert.deepEqual(repository.read().noReplyNeeded, {});
 });
+
+test('a deleted thread is never raised, however long the wait', () => {
+	const deleted = [{ ...sentByMe({ id: 'm1', at: FRIDAY_3PM }), labelIds: ['SENT', 'TRASH'] }];
+	assert.deepEqual(statusOf(deleted, { now: FRIDAY_3PM + 30 * DAY }), { kind: 'untracked' });
+});
+
+test('a thread whose only trashed message is an older one is still raised', () => {
+	const messages = [
+		{ ...receivedFrom({ id: 'm0', from: ALICE, at: FRIDAY_3PM - DAY }), labelIds: ['INBOX', 'TRASH'] },
+		sentByMe({ id: 'm1', at: FRIDAY_3PM }),
+	];
+	assert.deepEqual(statusOf(messages, { now: FRIDAY_3PM + 30 * DAY }), { kind: 'raised' });
+});
+
+test('trashing my latest message stops the reminder even if the thread has other live messages', () => {
+	const messages = [
+		receivedFrom({ id: 'm0', from: ALICE, at: FRIDAY_3PM - DAY }),
+		{ ...sentByMe({ id: 'm1', at: FRIDAY_3PM }), labelIds: ['SENT', 'TRASH'] },
+	];
+	assert.deepEqual(statusOf(messages, { now: FRIDAY_3PM + 30 * DAY }), { kind: 'untracked' });
+});
