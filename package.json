@@ -19,6 +19,9 @@
   },
   "author": "Nebu Pookins <nebupookins@gmail.com>",
   "private": true,
+  "engines": {
+    "node": ">=26"
+  },
   "dependencies": {
     "@mozilla/readability": "^0.6.0",
     "bootstrap": "^5.3.9",
