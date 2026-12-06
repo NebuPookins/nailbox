@@ -57,6 +57,22 @@ test('buildRfc2822Message includes recipients from thread participants', async (
 	assert.match(mimeText, /In-Reply-To: <message-1@example\.com>/);
 });
 
+for (const { displayName, header, expectedTo } of [
+	{ displayName: 'a comma', header: '"Doe, Jane" <jane@example.com>', expectedTo: '"Doe, Jane" <jane@example.com>' },
+	{ displayName: 'a colon', header: '"Support: Acme" <help@example.com>', expectedTo: '"Support: Acme" <help@example.com>' },
+	{ displayName: 'angle brackets', header: '"Bob <work>" <bob@example.com>', expectedTo: '"Bob <work>" <bob@example.com>' },
+	{ displayName: 'quotes', header: '"Al \\"The\\" Pal" <al@example.com>', expectedTo: '"Al \\"The\\" Pal" <al@example.com>' },
+]) {
+	test(`buildRfc2822Message keeps a recipient whose display name has ${displayName} intact`, async () => {
+		const mimeText = await buildReply({
+			headers: [{ name: 'From', value: header }, { name: 'To', value: 'Me <me@example.com>' }],
+		});
+
+		const toLine = mimeText.split(/\r?\n/).find((line) => line.startsWith('To: '));
+		assert.equal(toLine, `To: ${expectedTo}`);
+	});
+}
+
 test('buildRfc2822Message addresses the reply to myself when the message was sent only to me', async () => {
 	const mimeText = await buildReply({
 		headers: [FROM_ME, { name: 'To', value: 'Me <ME@example.com>' }],

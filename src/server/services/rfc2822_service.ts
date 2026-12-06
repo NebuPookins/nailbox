@@ -4,10 +4,12 @@ import {marked} from 'marked';
 import hljs from 'highlight.js';
 import {encode} from 'html-entities';
 import MailComposer from 'nodemailer/lib/mail-composer';
+import type Mail from 'nodemailer/lib/mailer';
 import type MimeNode from 'nodemailer/lib/mime-node';
 
 import {uniqBy} from '../../../helpers/arrays.js';
-import {isHeaderNamed, type Message} from '../../../models/message.js';
+import {isHeaderNamed, type EmailAddress, type Message} from '../../../models/message.js';
+import type {Thread} from '../../../models/thread.js';
 import type {Logger} from '../../../helpers/logger.js';
 
 // Email clients drop <style> blocks, so highlight.js's classes are turned into
@@ -106,25 +108,37 @@ function isAddressedOnlyToMyself(message: Message, normalizedMyEmail: string): b
 		hidden.every(isMe);
 }
 
+// Structured, not "Name <email>" strings: nodemailer re-parses strings, so a
+// display name with a comma, colon, quote or angle bracket (e.g. "Doe, Jane"
+// or "Bob <work>") would be split, turned into a group or sent elsewhere.
+type AddressWithEmail = EmailAddress & {email: string};
+
+function toMailAddress({name, email}: AddressWithEmail): Mail.Address {
+	return {name, address: email};
+}
+
+function hasEmail(person: EmailAddress | null): person is AddressWithEmail {
+	return person != null && normalizeEmailAddress(person.email).length > 0;
+}
+
 function collectReplyRecipients({thread, replyMessage, myEmail}: {
-	thread: any;
-	replyMessage: any;
+	thread: Pick<Thread, 'senders' | 'recipients'>;
+	replyMessage: Message;
 	myEmail: string;
-}): any[] {
+}): Mail.Address[] {
 	const normalizedMyEmail = normalizeEmailAddress(myEmail);
 	const participants = uniqBy(
-		thread.senders()
-			.concat(thread.recipients(), replyMessage.replyTo())
-			.filter((person: any) => person != null && normalizeEmailAddress(person.email).length > 0),
-		(person: any) => normalizeEmailAddress(person.email)
+		[...thread.senders(), ...thread.recipients(), replyMessage.replyTo()]
+			.filter(hasEmail),
+		(person) => normalizeEmailAddress(person.email)
 	);
-	const others = participants.filter((person: any) => normalizeEmailAddress(person.email) !== normalizedMyEmail);
+	const others = participants.filter((person) => normalizeEmailAddress(person.email) !== normalizedMyEmail);
 	if (others.length > 0) {
-		return others;
+		return others.map(toMailAddress);
 	}
 	// A message I genuinely sent only to myself (e.g. notifications my own scripts
 	// send me) has no one else to reply to, so the reply goes back to me.
-	return isAddressedOnlyToMyself(replyMessage, normalizedMyEmail) ? participants : [];
+	return isAddressedOnlyToMyself(replyMessage, normalizedMyEmail) ? participants.map(toMailAddress) : [];
 }
 
 // Per RFC 5322 section 3.6.4, a reply's References is the parent's References
@@ -144,11 +158,11 @@ function replyThreadingHeaders(replyMessage: any): {inReplyTo?: string; referenc
 }
 
 function buildMail({thread, htmlizedMarkdown, bodyPlusSignature, myEmail, replyMessage}: {
-	thread: any;
+	thread: Thread;
 	htmlizedMarkdown: string;
 	bodyPlusSignature: string;
 	myEmail: string;
-	replyMessage: any;
+	replyMessage: Message;
 }): MimeNode {
 	const recipients = collectReplyRecipients({thread, replyMessage, myEmail});
 	if (recipients.length === 0) {
@@ -157,10 +171,9 @@ function buildMail({thread, htmlizedMarkdown, bodyPlusSignature, myEmail, replyM
 			message: 'Could not determine recipients for reply: no recipients other than you are visible (was it sent with Bcc?).',
 		};
 	}
-	const toLine = recipients.map((person: any) => util.format('%s <%s>', person.name, person.email));
 	return new MailComposer({
 		from: myEmail,
-		to: toLine,
+		to: recipients,
 		...replyThreadingHeaders(replyMessage),
 		subject: thread.subject(),
 		text: bodyPlusSignature,
