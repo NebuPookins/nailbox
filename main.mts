@@ -38,6 +38,7 @@ import { createSummaryRepository } from './src/server/repositories/summary_repos
 import { loadFollowUpRepository } from './src/server/repositories/follow_up_repository.js';
 import registerFollowUpRoutes from './src/server/routes/follow_up_routes.js';
 import { startFollowUpReminderWatcher } from './src/server/services/follow_up_reminder_watcher.js';
+import { rejectCrossSiteWrites } from './src/server/services/same_origin_guard.js';
 import { DEFAULT_FOLLOW_UP_BUSINESS_DAYS } from './src/server/domain/follow_up.js';
 
 const DEFAULT_CONFIG: {port: number} = {
@@ -181,6 +182,9 @@ app.use('/public', express.static('public', {
 		}
 	},
 }));
+// Before the body parsers, so another site's page can't make the server parse
+// (let alone act on) a form it posts, e.g. one sending mail as the user.
+app.use(rejectCrossSiteWrites(logger));
 app.use(express.json({limit: '10mb'}));
 app.use(express.urlencoded({limit: '10mb', parameterLimit: 10000, extended: true }));
 app.use(function (req: Request, res: Response, next: NextFunction) {
