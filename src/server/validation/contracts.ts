@@ -1,6 +1,6 @@
 import type {GroupingCondition, GroupingRule, GroupingRulesConfig} from '../types/grouping_rules.js';
 import {ANTHROPIC_MODELS, MAX_FOLLOW_UP_BUSINESS_DAYS, RENDER_MODES, senderKeyFor, type AnthropicConfig, type AppConfig, type FollowUpReminderConfig, type GoogleOAuthSetupDto, type ProfileSetupDto, type RenderMode, type SenderRenderModeDto, type SenderRenderModes, type TrustedImageSenderDto, type TrustedImageSenders} from '../types/config.js';
-import type {GoogleOAuthConfig, GmailMoveThreadDto, GmailSendMessageDto, Rfc2822RequestDto} from '../types/auth.js';
+import type {GoogleOAuthConfig, GmailMoveThreadDto, GmailMoveThreadResponseDto, GmailSendMessageDto, Rfc2822RequestDto} from '../types/auth.js';
 import {emptyFollowUpState, type FollowUpState} from '../domain/follow_up.js';
 import type {
 	PersistedMessage,
@@ -539,6 +539,18 @@ export function normalizeGmailMoveThreadDto(value: unknown): GmailMoveThreadDto 
 	}
 	return {
 		labelId,
+	};
+}
+
+export function normalizeGmailMoveThreadResponseDto(value: unknown): GmailMoveThreadResponseDto {
+	assertObject(value, 'gmailMoveThreadResponse');
+	const addedLabelIds = value['addedLabelIds'];
+	assertStringArray(addedLabelIds, 'gmailMoveThreadResponse.addedLabelIds');
+	if (addedLabelIds.some((labelId) => labelId.length === 0 || labelId === 'INBOX')) {
+		throw makeValidationError('gmailMoveThreadResponse.addedLabelIds must hold label ids other than INBOX');
+	}
+	return {
+		addedLabelIds,
 	};
 }
 

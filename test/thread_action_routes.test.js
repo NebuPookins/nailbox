@@ -321,8 +321,9 @@ test('thread spam route updates bundle membership when reporting one bundled thr
 	assert.equal(res.statusCode, 200);
 });
 
-test('thread move route applies the label, drops INBOX and UNREAD, and deletes the cached thread', async () => {
+function createMoveRouteHarness({ existingLabelIds = [] } = {}) {
 	const app = createFakeApp();
+	const gmailRequests = [];
 	let deletedThreadId = null;
 	registerThreadActionRoutes(app, {
 		threadService: NOT_AWAITING_REPLY,
@@ -336,25 +337,83 @@ test('thread move route applies the label, drops INBOX and UNREAD, and deletes t
 		},
 		async withGmailApi(_res, callback) {
 			return callback(async (request) => {
-				assert.equal(request.method, 'POST');
-				assert.equal(request.path, '/threads/abc123/modify');
-				assert.deepEqual(request.json, {
-					removeLabelIds: ['INBOX', 'UNREAD'],
-					addLabelIds: ['Label_2'],
-				});
+				gmailRequests.push(request);
+				if (request.method === undefined) {
+					return { id: 'abc123', messages: [{ id: 'm1', labelIds: ['INBOX'] }, { id: 'm2', labelIds: ['INBOX', ...existingLabelIds] }] };
+				}
 				return { id: 'gmail-response' };
 			});
 		},
 	});
+	return {
+		handler: findPostHandler(app, '/^\\/api\\/threads\\/([a-z0-9]+)\\/move$/'),
+		gmailRequests,
+		deletedThreadId: () => deletedThreadId,
+	};
+}
 
-	const handler = findPostHandler(app, '/^\\/api\\/threads\\/([a-z0-9]+)\\/move$/');
+test('thread move route applies the label, drops INBOX and UNREAD, and deletes the cached thread', async () => {
+	const { handler, gmailRequests, deletedThreadId } = createMoveRouteHarness();
 	const res = createFakeResponse();
 
 	await handler({ params: ['abc123'], body: { labelId: 'Label_2' } }, res);
 
-	assert.equal(deletedThreadId, 'abc123');
+	const modifies = gmailRequests.filter((request) => request.method === 'POST');
+	assert.deepEqual(modifies, [{
+		method: 'POST',
+		path: '/threads/abc123/modify',
+		json: {
+			removeLabelIds: ['INBOX', 'UNREAD'],
+			addLabelIds: ['Label_2'],
+		},
+	}]);
+	assert.equal(deletedThreadId(), 'abc123');
 	assert.equal(res.statusCode, 200);
-	assert.deepEqual(res.body, { id: 'gmail-response' });
+	assert.deepEqual(res.body, { addedLabelIds: ['Label_2'] });
+});
+
+test('thread move route reports no added label when the thread already had it', async () => {
+	const { handler } = createMoveRouteHarness({ existingLabelIds: ['Label_2'] });
+	const res = createFakeResponse();
+
+	await handler({ params: ['abc123'], body: { labelId: 'Label_2' } }, res);
+
+	assert.equal(res.statusCode, 200);
+	assert.deepEqual(res.body, { addedLabelIds: [] });
+});
+
+test('thread unmove route returns the thread to the inbox without the labels the move added', async () => {
+	const { app, gmailRequests } = registerWithRecordingGmail({ id: 'abc123', historyId: '1', messages: [] });
+	const handler = findPostHandler(app, '/^\\/api\\/threads\\/([a-z0-9]+)\\/unmove$/');
+	const res = createFakeResponse();
+
+	await handler({ params: ['abc123'], body: { addedLabelIds: ['Label_2'] } }, res);
+
+	assert.deepEqual(gmailRequests.filter((request) => request.method === 'POST')[0], {
+		method: 'POST',
+		path: '/threads/abc123/modify',
+		json: { addLabelIds: ['INBOX'], removeLabelIds: ['Label_2'] },
+	});
+	assert.equal(res.statusCode, 200);
+});
+
+test('thread unmove route rejects an invalid body without calling Gmail', async () => {
+	const app = createFakeApp();
+	let gmailCalled = false;
+	registerThreadActionRoutes(app, {
+		logger: { error() {}, info() {}, warn() {} },
+		async withGmailApi() {
+			gmailCalled = true;
+		},
+	});
+	const handler = findPostHandler(app, '/^\\/api\\/threads\\/([a-z0-9]+)\\/unmove$/');
+
+	for (const body of [{}, { addedLabelIds: 'Label_2' }, { addedLabelIds: ['INBOX'] }]) {
+		const res = createFakeResponse();
+		await handler({ params: ['abc123'], body }, res);
+		assert.equal(res.statusCode, 400);
+	}
+	assert.equal(gmailCalled, false);
 });
 
 test('thread move route rejects an invalid body without calling Gmail', async () => {

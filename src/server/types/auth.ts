@@ -20,6 +20,15 @@ export interface GmailMoveThreadDto {
 	labelId: string;
 }
 
+/**
+ * What a move did that its undo must reverse; the move route responds with
+ * it and the undo route takes it back.
+ */
+export interface GmailMoveThreadResponseDto {
+	/** Labels the move added; empty if the thread already had the label. */
+	addedLabelIds: string[];
+}
+
 export interface GmailSendMessageDto {
 	threadId: string;
 	raw: string;

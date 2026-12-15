@@ -4,8 +4,10 @@ import type {Application, Request, Response} from 'express';
 
 import {refreshSingleThreadFromGmail} from '../services/gmail_sync_service.js';
 import {settleThreadAfterLeavingInbox} from '../services/inbox_removal.js';
+import type {GmailMoveThreadResponseDto} from '../types/auth.js';
 import {
 	normalizeGmailMoveThreadDto,
+	normalizeGmailMoveThreadResponseDto,
 	normalizeGmailSendMessageDto,
 	normalizeRfc2822RequestDto,
 } from '../validation/contracts.js';
@@ -24,17 +26,18 @@ export default function registerThreadActionRoutes(app: Application, dependencie
 	} = dependencies;
 
 	/**
-	 * Runs a Gmail request that takes a thread out of the inbox, then updates
-	 * the local cache (see settleThreadAfterLeavingInbox). Responds with
-	 * Gmail's payload on success, or 500 if the cache couldn't be updated.
+	 * Runs `leaveInbox`, which takes a thread out of the inbox in Gmail, then
+	 * updates the local cache (see settleThreadAfterLeavingInbox). Responds
+	 * with what `leaveInbox` returned on success, or 500 if the cache couldn't
+	 * be updated.
 	 */
 	async function removeThreadFromInboxAndCache(
 		res: Response,
 		threadId: string,
-		gmailRequestOptions: {method: string; path: string; json?: unknown},
+		leaveInbox: (gmailRequest: any) => Promise<unknown>,
 	): Promise<void> {
 		const outcome = await withGmailApi(res, async (gmailRequest: any) => {
-			const gmailResponse = await gmailRequest(gmailRequestOptions);
+			const responseBody = await leaveInbox(gmailRequest);
 			const isSuccessful = await settleThreadAfterLeavingInbox({
 				gmailRequest,
 				threadId,
@@ -43,18 +46,22 @@ export default function registerThreadActionRoutes(app: Application, dependencie
 				threadRepository,
 				threadService,
 			});
-			return {gmailResponse, isSuccessful};
+			return {responseBody, isSuccessful};
 		});
 		if (outcome == null) {
 			return;
 		}
 		if (outcome.isSuccessful) {
 			notifyThreadsChanged?.('thread-removed');
-			res.status(200).send(outcome.gmailResponse);
+			res.status(200).send(outcome.responseBody);
 			return;
 		}
 		res.sendStatus(500);
 	}
+
+	/** A leaveInbox for removeThreadFromInboxAndCache that sends one Gmail request and responds with Gmail's payload. */
+	const sendGmailRequest = (gmailRequestOptions: {method: string; path: string; json?: unknown}) =>
+		(gmailRequest: any): Promise<unknown> => gmailRequest(gmailRequestOptions);
 
 	app.get('/api/threads/profile', async function(req: Request, res: Response) {
 		try {
@@ -156,10 +163,10 @@ export default function registerThreadActionRoutes(app: Application, dependencie
 	app.post(/^\/api\/threads\/([a-z0-9]+)\/trash$/, async function(req: Request, res: Response) {
 		const threadId = req.params[0];
 		try {
-			await removeThreadFromInboxAndCache(res, threadId, {
+			await removeThreadFromInboxAndCache(res, threadId, sendGmailRequest({
 				method: 'POST',
 				path: `/threads/${threadId}/trash`,
-			});
+			}));
 		} catch (error) {
 			logger.error(util.inspect(error));
 			res.sendStatus(500);
@@ -169,13 +176,13 @@ export default function registerThreadActionRoutes(app: Application, dependencie
 	app.post(/^\/api\/threads\/([a-z0-9]+)\/archive$/, async function(req: Request, res: Response) {
 		const threadId = req.params[0];
 		try {
-			await removeThreadFromInboxAndCache(res, threadId, {
+			await removeThreadFromInboxAndCache(res, threadId, sendGmailRequest({
 				method: 'POST',
 				path: `/threads/${threadId}/modify`,
 				json: {
 					removeLabelIds: ['INBOX'],
 				},
-			});
+			}));
 		} catch (error) {
 			logger.error(util.inspect(error));
 			res.sendStatus(500);
@@ -185,14 +192,14 @@ export default function registerThreadActionRoutes(app: Application, dependencie
 	app.post(/^\/api\/threads\/([a-z0-9]+)\/spam$/, async function(req: Request, res: Response) {
 		const threadId = req.params[0];
 		try {
-			await removeThreadFromInboxAndCache(res, threadId, {
+			await removeThreadFromInboxAndCache(res, threadId, sendGmailRequest({
 				method: 'POST',
 				path: `/threads/${threadId}/modify`,
 				json: {
 					removeLabelIds: ['INBOX'],
 					addLabelIds: ['SPAM'],
 				},
-			});
+			}));
 		} catch (error) {
 			logger.error(util.inspect(error));
 			res.sendStatus(500);
@@ -203,13 +210,26 @@ export default function registerThreadActionRoutes(app: Application, dependencie
 		const threadId = req.params[0];
 		try {
 			const {labelId} = normalizeGmailMoveThreadDto(req.body);
-			await removeThreadFromInboxAndCache(res, threadId, {
-				method: 'POST',
-				path: `/threads/${threadId}/modify`,
-				json: {
-					removeLabelIds: ['INBOX', 'UNREAD'],
-					addLabelIds: [labelId],
-				},
+			await removeThreadFromInboxAndCache(res, threadId, async (gmailRequest: any): Promise<GmailMoveThreadResponseDto> => {
+				// Gmail's copy, not the cache, which may lack a label added
+				// since the last sync. Undo must leave such a label alone. Like
+				// Gmail, this counts a thread as labelled if any message is,
+				// so undo leaves a partly labelled thread labelled.
+				const gmailThread = await gmailRequest({
+					path: `/threads/${threadId}`,
+					query: {format: 'minimal'},
+				});
+				const alreadyLabelled = (gmailThread.messages ?? [])
+					.some((message: {labelIds?: string[]}) => (message.labelIds ?? []).includes(labelId));
+				await gmailRequest({
+					method: 'POST',
+					path: `/threads/${threadId}/modify`,
+					json: {
+						removeLabelIds: ['INBOX', 'UNREAD'],
+						addLabelIds: [labelId],
+					},
+				});
+				return {addedLabelIds: alreadyLabelled ? [] : [labelId]};
 			});
 		} catch (error) {
 			const err = error as Error & {code?: string};
@@ -275,6 +295,23 @@ export default function registerThreadActionRoutes(app: Application, dependencie
 	app.post(/^\/api\/threads\/([a-z0-9]+)\/unarchive$/, async function(req: Request, res: Response) {
 		const threadId = req.params[0];
 		await restoreThreadToInboxAndCache(res, threadId, {addLabelIds: ['INBOX']});
+	});
+
+	// Undoes a move: back to the inbox, without the labels the move added.
+	app.post(/^\/api\/threads\/([a-z0-9]+)\/unmove$/, async function(req: Request, res: Response) {
+		const threadId = req.params[0];
+		try {
+			const {addedLabelIds} = normalizeGmailMoveThreadResponseDto(req.body);
+			await restoreThreadToInboxAndCache(res, threadId, {addLabelIds: ['INBOX'], removeLabelIds: addedLabelIds});
+		} catch (error) {
+			const err = error as Error & {code?: string};
+			if (err.code === 'INVALID_CONTRACT') {
+				res.status(400).send({humanErrorMessage: err.message});
+				return;
+			}
+			logger.error(util.inspect(error));
+			res.sendStatus(500);
+		}
 	});
 
 	app.post(/^\/api\/threads\/([a-z0-9]+)\/unspam$/, async function(req: Request, res: Response) {

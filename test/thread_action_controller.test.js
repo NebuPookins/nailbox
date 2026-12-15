@@ -131,7 +131,7 @@ test('moveThreadToLabel updates Gmail then removes the thread from the current l
 		async moveThreadToLabel(threadId, labelId) {
 			assert.equal(threadId, 'abc123');
 			assert.equal(labelId, 'Label_2');
-			return { ok: true, value: null };
+			return { ok: true, value: { addedLabelIds: ['Label_2'] } };
 		},
 	};
 	const controller = createThreadActionController({
@@ -149,6 +149,22 @@ test('moveThreadToLabel updates Gmail then removes the thread from the current l
 		{ type: 'info', message: 'Moving thread abc123 to label...' },
 		{ type: 'success', message: 'Successfully moved thread abc123 to label.' },
 	]);
+});
+
+test('moveThreadToLabel Undo removes exactly the labels the move reported adding', async () => {
+	const { events, messengerGetter } = createMessengerGetter();
+	const undone = [];
+	const appApi = {
+		async moveThreadToLabel() { return { ok: true, value: { addedLabelIds: ['Label_2'] } }; },
+		async unmoveThread(threadId, move) { undone.push([threadId, move]); return { ok: true, value: null }; },
+	};
+	const controller = createThreadActionController({ appApi, messengerGetter });
+
+	await controller.moveThreadToLabel('abc123', 'Label_2');
+	await events.findLast((event) => event.action).action.onClick();
+
+	assert.deepEqual(undone, [['abc123', { addedLabelIds: ['Label_2'] }]]);
+	assert.deepEqual(events.at(-1), { type: 'success', message: 'Moved thread abc123 back to inbox.', action: null });
 });
 
 test('openLabelPicker stores thread context before showing the modal', () => {

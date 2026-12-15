@@ -231,6 +231,11 @@ const notARealReplyResponseSchema = z.object({
 	messageIds: z.array(z.string()),
 });
 
+/** What a move did that its undo must reverse. */
+const moveThreadResponseSchema = z.object({
+	addedLabelIds: z.array(z.string()),
+});
+
 export type TrustedImageSendersResponse = z.infer<typeof trustedImageSendersSchema>;
 export type SenderRenderModesResponse = z.infer<typeof senderRenderModesSchema>;
 type CreateBundleResponse = z.infer<typeof createBundleResponseSchema>;
@@ -241,6 +246,7 @@ type LabelsResponse = z.infer<typeof labelsResponseSchema>;
 type SendMessageResponse = z.infer<typeof sendMessageResponseSchema>;
 type SyncThreadsResponse = z.infer<typeof syncThreadsResponseSchema>;
 export type NotARealReplyResponse = z.infer<typeof notARealReplyResponseSchema>;
+export type MoveThreadResponse = z.infer<typeof moveThreadResponseSchema>;
 export type ThreadDataResponse = z.infer<typeof threadDataResponseSchema>;
 export type EmailSummaryResponse = NonNullable<z.infer<typeof threadMessageSchema>['summary']>;
 
@@ -510,9 +516,23 @@ export function createAppApi() {
 				method: 'POST',
 			});
 		},
-		moveThreadToLabel(threadId: string, labelId: string): Promise<Result<JsonValue>> {
+		/** Resolves to what the move did, for unmoveThread to undo it. */
+		moveThreadToLabel(threadId: string, labelId: string): Promise<Result<MoveThreadResponse>> {
 			return request(`/api/threads/${threadId}/move`, {
 				body: JSON.stringify({labelId}),
+				method: 'POST',
+			}).then(result => {
+				if (!result.ok) return result;
+				const parseResult = moveThreadResponseSchema.safeParse(result.value);
+				return parseResult.success
+					? {ok: true, value: parseResult.data}
+					: {ok: false, error: new Error(parseResult.error.message)};
+			});
+		},
+		/** Puts a moved thread back in the inbox and removes the labels the move added. */
+		unmoveThread(threadId: string, move: MoveThreadResponse): Promise<Result<JsonValue>> {
+			return request(`/api/threads/${threadId}/unmove`, {
+				body: JSON.stringify(move),
 				method: 'POST',
 			});
 		},

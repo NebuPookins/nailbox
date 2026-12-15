@@ -308,7 +308,7 @@ export function createThreadActionController({
 				startMessage: `Moving thread ${threadId} to label...`,
 				successMessage: `Successfully moved thread ${threadId} to label.`,
 				request: () => appApi.moveThreadToLabel(threadId, labelId),
-				undoRequest: () => appApi.unarchiveThread(threadId),
+				undoRequest: (move) => appApi.unmoveThread(threadId, move),
 				undoStartMessage: `Moving thread ${threadId} back to inbox...`,
 				undoSuccessMessage: `Moved thread ${threadId} back to inbox.`,
 			});
