@@ -20,7 +20,9 @@ services:
       TS_STATE_DIR: /var/lib/tailscale
       TS_AUTH_ONCE: "true"
       # Only used for the first login. Use a single-use key, so it is worthless afterwards.
-      TS_AUTHKEY: ${TS_AUTHKEY:?}
+      # Optional in Compose terms (not `:?`) because Coolify also parses this file while
+      # building, when runtime-only variables such as this secret are missing.
+      TS_AUTHKEY: ${TS_AUTHKEY:-}
       TS_SERVE_CONFIG: /config/serve.json
       TS_ENABLE_HEALTH_CHECK: "true"
       TS_LOCAL_ADDR_PORT: 127.0.0.1:9002
@@ -46,8 +48,9 @@ services:
     environment:
       NAILBOX_BIND_HOST: 127.0.0.1
       NAILBOX_PORT: "3000"
-      # The full name of the node, e.g. nailbox.example.ts.net
-      NAILBOX_ALLOWED_HOSTS: ${NAILBOX_PUBLIC_HOST:?}
+      # The full name of the node, e.g. nailbox.example.ts.net. If it is missing,
+      # Nailbox answers 421 to everything but loopback and logs a hint.
+      NAILBOX_ALLOWED_HOSTS: ${NAILBOX_PUBLIC_HOST:-}
       TZ: ${TZ:-America/Vancouver}
     volumes:
       - ${NAILBOX_DATA_DIR:-./data}:/app/data
