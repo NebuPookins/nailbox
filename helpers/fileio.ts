@@ -58,7 +58,8 @@ async function writeJsonAtomically(serializedJson: string, filePath: string): Pr
 	const directory = path.dirname(filePath);
 	const tempPath = `${filePath}.${process.pid}.${crypto.randomUUID()}.tmp`;
 	await ensureDirectoryExists(directory);
-	await writeFile(tempPath, serializedJson);
+	// These files hold OAuth tokens and mail, so only the owner may read them.
+	await writeFile(tempPath, serializedJson, {mode: 0o600});
 	await rename(tempPath, filePath);
 }
 

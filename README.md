@@ -69,6 +69,12 @@ of hostnames without ports, for example
 `NAILBOX_ALLOWED_HOSTS=nailbox.example.ts.net,192.168.1.20`. Rejections are
 logged with a hint.
 
+A reverse proxy must pass the original `Host` header through unchanged.
+If it rewrites `Host` (for example to the upstream's address), pages still
+load but saving, sending and live updates fail with `403`, because the
+browser's `Origin` no longer matches. In nginx use
+`proxy_set_header Host $http_host;`.
+
 Other optional environment variables: `NAILBOX_PORT` (overrides `port` in
 `data/config.json`) and `NAILBOX_BIND_HOST` (the interface to listen on;
 default all interfaces). Invalid values stop the server at startup with an
@@ -125,7 +131,7 @@ The data directory must be writable by UID 1000, the `node` user in the
 container:
 
 ```sh
-mkdir -p data && sudo chown 1000:1000 data
+sudo install -d -o 1000 -g 1000 -m 700 data
 docker compose up -d --build
 ```
 
@@ -188,7 +194,8 @@ would poll Gmail and overwrite each other's files.
 
 1. Stop the old instance (and make sure nothing restarts it).
 2. Copy the contents of its `data/` directory into the new data directory, then
-   `sudo chown -R 1000:1000` that directory.
+   `sudo chown -R 1000:1000` that directory and `sudo chmod 700` it: it holds
+   your OAuth credentials and mail, so only that user should be able to enter it.
 3. Start the container as above, then update the OAuth redirect URI.
 
 ### Updating

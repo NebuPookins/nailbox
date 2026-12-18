@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import net from 'node:net';
 import express from 'express';
 
 import { createRequestGuardMiddleware, guardUpgrade } from '../src/server/security/request_guard.js';
@@ -37,7 +38,7 @@ async function startServer(t, { configureApp = () => {} } = {}) {
 		server.closeAllConnections();
 		server.close();
 	});
-	return { port: server.address().port, warnings, app };
+	return { port: server.address().port, warnings };
 }
 
 function request(port, { method = 'GET', path = '/hello', headers = {}, body } = {}) {
@@ -122,14 +123,6 @@ test('rejects a cross-origin POST with 403 and a logged warning, and the handler
 	assert.match(warnings[0], /evil\.example\.com/);
 });
 
-test('rejects Origin: null on a POST', async (t) => {
-	const { port } = await startServer(t);
-
-	const response = await request(port, { method: 'POST', path: '/echo', body: '{}', headers: { Host: ALLOWED, Origin: 'null', 'Content-Type': 'application/json' } });
-
-	assert.equal(response.status, 403);
-});
-
 test('lets same-origin and Origin-less POSTs through', async (t) => {
 	const { port } = await startServer(t);
 	const headers = { Host: ALLOWED, 'Content-Type': 'application/json' };
@@ -142,10 +135,43 @@ test('lets same-origin and Origin-less POSTs through', async (t) => {
 	assert.equal(noOrigin.status, 200);
 });
 
-test('a cross-origin GET is not blocked', async (t) => {
+test('rejects a cross-site form POST before the handler or body parser runs', async (t) => {
+	const { port, warnings } = await startServer(t);
+
+	const response = await request(port, {
+		method: 'POST', path: '/echo', body: 'threadId=abc&raw=xyz',
+		headers: { Host: ALLOWED, Origin: 'https://evil.example.com', 'Sec-Fetch-Site': 'cross-site', 'Content-Type': 'application/x-www-form-urlencoded' },
+	});
+
+	assert.equal(response.status, 403);
+	assert.equal(warnings.length, 1);
+	assert.match(warnings[0], /cross-site/);
+});
+
+test('rejects Sec-Fetch-Site: cross-site on a POST with no Origin', async (t) => {
 	const { port } = await startServer(t);
 
-	const response = await request(port, { headers: { Host: ALLOWED, Origin: 'https://evil.example.com' } });
+	const response = await request(port, { method: 'POST', path: '/echo', body: '{}', headers: { Host: ALLOWED, 'Sec-Fetch-Site': 'cross-site', 'Content-Type': 'application/json' } });
+
+	assert.equal(response.status, 403);
+});
+
+test('lets a same-origin form POST through', async (t) => {
+	const { port } = await startServer(t);
+
+	const response = await request(port, {
+		method: 'POST', path: '/echo', body: 'threadId=abc&raw=xyz',
+		headers: { Host: ALLOWED, Origin: `https://${ALLOWED}`, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/x-www-form-urlencoded' },
+	});
+
+	assert.equal(response.status, 200);
+	assert.deepEqual(JSON.parse(response.body), { received: { threadId: 'abc', raw: 'xyz' } });
+});
+
+test('a cross-site GET is not blocked', async (t) => {
+	const { port } = await startServer(t);
+
+	const response = await request(port, { headers: { Host: ALLOWED, Origin: 'https://evil.example.com', 'Sec-Fetch-Site': 'cross-site' } });
 
 	assert.equal(response.status, 200);
 });
@@ -185,3 +211,40 @@ test('OAuth state cookie is Secure when the proxy says the request was https, an
 	assert.doesNotMatch(String(viaHttp.headers['set-cookie']), /Secure/);
 	assert.match(String(cleared.headers['set-cookie']), /Max-Age=0.*Secure/);
 });
+
+test('a rejected WebSocket upgrade is answered in full and the connection is closed even if the client never closes', async (t) => {
+	const connections = new Set();
+	const logger = { warn() {}, info() {}, error() {}, debug() {} };
+	const server = http.createServer();
+	server.on('connection', (connection) => connections.add(connection));
+	server.on('upgrade', (req, socket) => { guardUpgrade(req, socket, settings, logger); });
+	await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+	const client = net.connect({ port: server.address().port, host: '127.0.0.1', allowHalfOpen: true });
+	t.after(() => {
+		client.destroy();
+		connections.forEach((connection) => connection.destroy());
+		server.close();
+	});
+
+	const received = [];
+	client.on('data', (chunk) => received.push(chunk));
+	client.on('error', () => {});
+	client.write('GET /ws/threads HTTP/1.1\r\nHost: evil.example.com\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n'
+		+ 'Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n');
+
+	const waitUntil = async (condition) => {
+		const deadline = Date.now() + 3000;
+		while (Date.now() < deadline && !(await condition())) {
+			await new Promise((resolve) => setTimeout(resolve, 20));
+		}
+	};
+	await waitUntil(() => Buffer.concat(received).toString().includes('\r\n\r\n'));
+	await waitUntil(async () => (await serverConnectionCount(server)) === 0);
+
+	assert.equal(await serverConnectionCount(server), 0, 'server connection is fully closed');
+	assert.match(Buffer.concat(received).toString(), /^HTTP\/1\.1 421 Misdirected Request\r\n[\s\S]*\r\n\r\n$/);
+});
+
+function serverConnectionCount(server) {
+	return new Promise((resolve, reject) => server.getConnections((error, count) => (error ? reject(error) : resolve(count))));
+}

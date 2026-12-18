@@ -38,7 +38,6 @@ import { createSummaryRepository } from './src/server/repositories/summary_repos
 import { loadFollowUpRepository } from './src/server/repositories/follow_up_repository.js';
 import registerFollowUpRoutes from './src/server/routes/follow_up_routes.js';
 import { startFollowUpReminderWatcher } from './src/server/services/follow_up_reminder_watcher.js';
-import { rejectCrossSiteWrites } from './src/server/services/same_origin_guard.js';
 import { DEFAULT_FOLLOW_UP_BUSINESS_DAYS } from './src/server/domain/follow_up.js';
 import { parseRuntimeSettings, type RuntimeSettings } from './src/server/settings/runtime_settings.js';
 import { createRequestGuardMiddleware, guardUpgrade } from './src/server/security/request_guard.js';
@@ -48,20 +47,20 @@ const DEFAULT_CONFIG: {port: number} = {
 };
 
 /*
- * Set up graceful exit, because otherwise there's a race condition
- * where the process might be killed in the middle of IO, which will
- * result in corrupt JSON files.
+ * Log and exit on request. This doesn't wait for pending saves: those can be
+ * lost, but helpers/fileio writes to a temporary file and renames it, so the
+ * JSON files don't get corrupted.
  */
+function shutDown(signalDescription: string): never {
+	logger.info(`Shutting down from ${signalDescription}...`);
+	return process.exit();
+}
 process.on('SIGINT', () => {
 	console.log("\n"); //Print newline because CTRL-C usually causes "^C" to get printed to the terminal, and we want the next log message to be on its own line.
-	logger.info("Gracefully shutting down from SIGINT (Ctrl-C)...");
-	process.exit( );
+	shutDown('SIGINT (Ctrl-C)');
 });
 // `docker stop` sends SIGTERM.
-process.on('SIGTERM', () => {
-	logger.info("Gracefully shutting down from SIGTERM...");
-	process.exit( );
-});
+process.on('SIGTERM', () => shutDown('SIGTERM'));
 
 function readConfigWithDefault(config: AppConfig, strFieldName: keyof typeof DEFAULT_CONFIG): number {
 	return config[strFieldName] ?? DEFAULT_CONFIG[strFieldName];
@@ -211,9 +210,6 @@ app.use('/public', express.static('public', {
 		}
 	},
 }));
-// Before the body parsers, so another site's page can't make the server parse
-// (let alone act on) a form it posts, e.g. one sending mail as the user.
-app.use(rejectCrossSiteWrites(logger));
 app.use(express.json({limit: '10mb'}));
 app.use(express.urlencoded({limit: '10mb', parameterLimit: 10000, extended: true }));
 app.use(function (req: Request, res: Response, next: NextFunction) {
@@ -269,11 +265,7 @@ server.on('upgrade', function(request, socket) {
 	socket.destroy();
 });
 const listenPort = runtimeSettings.port ?? readConfigWithDefault(config, 'port');
-if (runtimeSettings.bindHost === undefined) {
-	server.listen(listenPort);
-} else {
-	server.listen(listenPort, runtimeSettings.bindHost);
-}
+server.listen(listenPort, runtimeSettings.bindHost);
 logger.info(util.format("Nailbox is running on %s:%d.", runtimeSettings.bindHost ?? '(all interfaces)', listenPort));
 
 startFollowUpReminderWatcher({

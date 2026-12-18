@@ -41,6 +41,8 @@ for (const [name, env] of [
 	['a bind host with whitespace', { NAILBOX_BIND_HOST: '127.0.0.1 ::1' }],
 	['an allowed host with a port', { NAILBOX_ALLOWED_HOSTS: 'nailbox.example.ts.net:443' }],
 	['an allowed host with a scheme', { NAILBOX_ALLOWED_HOSTS: 'https://nailbox.example.ts.net' }],
+	['an unparseable IPv6 allowed host', { NAILBOX_ALLOWED_HOSTS: '[:::1]' }],
+	['an out-of-range IPv4 allowed host', { NAILBOX_ALLOWED_HOSTS: '999.1.1.1' }],
 	['a wildcard allowed host', { NAILBOX_ALLOWED_HOSTS: '*.example.ts.net' }],
 ]) {
 	test(`rejects ${name} naming the variable`, () => {

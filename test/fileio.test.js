@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 
 import fileio from '../helpers/fileio.js';
@@ -53,6 +53,36 @@ test('saveJsonToFile rejects unserializable data without blocking later writes',
 
 		const savedContent = JSON.parse(await readFile(targetPath, 'utf8'));
 		assert.deepEqual(savedContent, {value: 'after'});
+	} finally {
+		await rm(tempDir, {recursive: true, force: true});
+	}
+});
+
+test('saveJsonToFile makes new files inaccessible to group and other', async () => {
+	const tempDir = await mkdtemp(path.join(tmpdir(), 'railbox-fileio-'));
+	const targetPath = path.join(tempDir, 'nested', 'tokens.json');
+
+	try {
+		await fileio.saveJsonToFile({token: 'secret'}, targetPath);
+
+		assert.equal((await stat(targetPath)).mode & 0o077, 0);
+	} finally {
+		await rm(tempDir, {recursive: true, force: true});
+	}
+});
+
+test('saveJsonToFile locks down an existing world-readable file when replacing it', async () => {
+	const tempDir = await mkdtemp(path.join(tmpdir(), 'railbox-fileio-'));
+	const targetPath = path.join(tempDir, 'tokens.json');
+
+	try {
+		await writeFile(targetPath, '{}');
+		await chmod(targetPath, 0o644);
+
+		await fileio.saveJsonToFile({token: 'secret'}, targetPath);
+
+		assert.equal((await stat(targetPath)).mode & 0o077, 0);
+		assert.deepEqual(JSON.parse(await readFile(targetPath, 'utf8')), {token: 'secret'});
 	} finally {
 		await rm(tempDir, {recursive: true, force: true});
 	}
