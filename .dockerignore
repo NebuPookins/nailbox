@@ -1,0 +1,21 @@
+# Allowlist: everything is excluded unless it is re-included below, so data/,
+# data-backup-*, .git, node_modules, .env*, secrets/, tailscale state and the
+# like can never enter the build context.
+*
+
+!package.json
+!package-lock.json
+!tsconfig.json
+!main.mts
+!helpers
+!models
+!services
+!scripts
+!src
+!public
+
+# Generated or local files inside the allowed directories.
+public/assets
+**/.env*
+**/node_modules
+**/*.test.*

@@ -9,3 +9,9 @@
 
 # Ignore generated frontend assets
 /public/assets/
+
+# Docker deployment: secrets, local environment and Tailscale state
+/secrets/
+/tailscale-state/
+.env
+.env.*

@@ -82,6 +82,7 @@ export default function registerAuthRoutes(app: Application, dependencies: any):
 		setCookie(res, 'google_oauth_state', state, {
 			path: '/auth/google/callback',
 			maxAgeSeconds: 10 * 60,
+			secure: req.secure,
 		});
 		const authStatus = getGoogleAuthStatus(config);
 		const prompt = authStatus.connected ? undefined : 'consent';
@@ -90,7 +91,7 @@ export default function registerAuthRoutes(app: Application, dependencies: any):
 
 	app.get('/auth/google/callback', async function(req: Request, res: Response) {
 		const cookies = parseCookies(req);
-		clearCookie(res, 'google_oauth_state', {path: '/auth/google/callback'});
+		clearCookie(res, 'google_oauth_state', {path: '/auth/google/callback', secure: req.secure});
 		if (!req.query.state || req.query.state !== cookies.google_oauth_state) {
 			sendSetupError(req, res, 400, 'Google OAuth state validation failed. Please try connecting again.');
 			return;

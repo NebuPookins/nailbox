@@ -1,0 +1,80 @@
+# Nailbox as its own Tailscale node, served over HTTPS at
+# https://nailbox.<tailnet>.ts.net with no ports published on the host.
+# See the "Docker" section of README.md.
+
+x-logging: &bounded-logs
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  tailscale:
+    build: ./tailscale
+    image: nailbox-tailscale:local
+    hostname: nailbox
+    restart: unless-stopped
+    environment:
+      TS_HOSTNAME: nailbox
+      TS_USERSPACE: "true"
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_AUTH_ONCE: "true"
+      # Only used for the first login. Use a single-use key, so it is worthless afterwards.
+      TS_AUTHKEY: ${TS_AUTHKEY:?}
+      TS_SERVE_CONFIG: /config/serve.json
+      TS_ENABLE_HEALTH_CHECK: "true"
+      TS_LOCAL_ADDR_PORT: 127.0.0.1:9002
+    volumes:
+      - tailscale-state:/var/lib/tailscale
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9002/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+    logging: *bounded-logs
+
+  nailbox:
+    build: .
+    image: nailbox:local
+    # Shares the tailscale container's network, so it is reachable only through it.
+    network_mode: service:tailscale
+    init: true
+    restart: unless-stopped
+    environment:
+      NAILBOX_BIND_HOST: 127.0.0.1
+      NAILBOX_PORT: "3000"
+      # The full name of the node, e.g. nailbox.example.ts.net
+      NAILBOX_ALLOWED_HOSTS: ${NAILBOX_PUBLIC_HOST:?}
+      TZ: ${TZ:-America/Vancouver}
+    volumes:
+      - ${NAILBOX_DATA_DIR:-./data}:/app/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      # Loopback, and a route that doesn't call Gmail.
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/api/auth/status').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    depends_on:
+      tailscale:
+        condition: service_healthy
+        # Recreating tailscale replaces the network namespace this container shares.
+        restart: true
+    logging: *bounded-logs
+
+volumes:
+  tailscale-state:

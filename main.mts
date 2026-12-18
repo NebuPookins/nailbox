@@ -40,6 +40,8 @@ import registerFollowUpRoutes from './src/server/routes/follow_up_routes.js';
 import { startFollowUpReminderWatcher } from './src/server/services/follow_up_reminder_watcher.js';
 import { rejectCrossSiteWrites } from './src/server/services/same_origin_guard.js';
 import { DEFAULT_FOLLOW_UP_BUSINESS_DAYS } from './src/server/domain/follow_up.js';
+import { parseRuntimeSettings, type RuntimeSettings } from './src/server/settings/runtime_settings.js';
+import { createRequestGuardMiddleware, guardUpgrade } from './src/server/security/request_guard.js';
 
 const DEFAULT_CONFIG: {port: number} = {
 	port: 3000,
@@ -53,6 +55,11 @@ const DEFAULT_CONFIG: {port: number} = {
 process.on('SIGINT', () => {
 	console.log("\n"); //Print newline because CTRL-C usually causes "^C" to get printed to the terminal, and we want the next log message to be on its own line.
 	logger.info("Gracefully shutting down from SIGINT (Ctrl-C)...");
+	process.exit( );
+});
+// `docker stop` sends SIGTERM.
+process.on('SIGTERM', () => {
+	logger.info("Gracefully shutting down from SIGTERM...");
 	process.exit( );
 });
 
@@ -140,6 +147,22 @@ async function withBackgroundGmailApi<T>(
 	}
 }
 
+function loadRuntimeSettingsOrExit(): RuntimeSettings {
+	try {
+		return parseRuntimeSettings(process.env);
+	} catch (error) {
+		logger.error(util.format('Refusing to start: %s', util.inspect(error)));
+		return process.exit(1);
+	}
+}
+const runtimeSettings = loadRuntimeSettingsOrExit();
+logger.info(util.format(
+	'Runtime settings: port override=%s, bind host=%s, allowed hosts=%s.',
+	runtimeSettings.port ?? '(none)',
+	runtimeSettings.bindHost ?? '(all interfaces)',
+	[...runtimeSettings.allowedHosts].join(', '),
+));
+
 logger.info("Checking directory structure...");
 await helpers_fileio.ensureDirectoryExists('data/threads');
 await helpers_fileio.ensureDirectoryExists('data/summaries');
@@ -172,6 +195,12 @@ const gmailSyncer = createGmailSyncer({
 });
 
 const app = express();
+// Behind Tailscale Serve (which connects from loopback) this makes req.protocol
+// and req.secure reflect the browser's https. The request guard deliberately
+// reads the raw Host header, never X-Forwarded-Host.
+app.set('trust proxy', 'loopback');
+// First, before static files and body parsing: reject DNS-rebinding and cross-site requests.
+app.use(createRequestGuardMiddleware(runtimeSettings, logger));
 // Bundled assets have content hashes in their names (see
 // scripts/build_frontend.mjs), so they never change.
 const FINGERPRINTED_ASSET = /-[A-Z0-9]{8}\.[a-z0-9]+$/;
@@ -231,13 +260,21 @@ app.use(function(err: Error, req: Request, res: Response, _next: NextFunction) {
 
 const server = createServer(app);
 server.on('upgrade', function(request, socket) {
+	if (!guardUpgrade(request, socket, runtimeSettings, logger)) {
+		return;
+	}
 	if (threadUpdatesNotifier.handleUpgrade(request, socket)) {
 		return;
 	}
 	socket.destroy();
 });
-server.listen(readConfigWithDefault(config, 'port'));
-logger.info(util.format("Nailbox is running on port %d.", readConfigWithDefault(config, 'port')));
+const listenPort = runtimeSettings.port ?? readConfigWithDefault(config, 'port');
+if (runtimeSettings.bindHost === undefined) {
+	server.listen(listenPort);
+} else {
+	server.listen(listenPort, runtimeSettings.bindHost);
+}
+logger.info(util.format("Nailbox is running on %s:%d.", runtimeSettings.bindHost ?? '(all interfaces)', listenPort));
 
 startFollowUpReminderWatcher({
 	intervalMs: 60 * 1000,
