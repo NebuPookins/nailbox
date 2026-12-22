@@ -41,26 +41,11 @@ import { startFollowUpReminderWatcher } from './src/server/services/follow_up_re
 import { DEFAULT_FOLLOW_UP_BUSINESS_DAYS } from './src/server/domain/follow_up.js';
 import { parseRuntimeSettings, type RuntimeSettings } from './src/server/settings/runtime_settings.js';
 import { createRequestGuardMiddleware, guardUpgrade } from './src/server/security/request_guard.js';
+import { createShutdownHandler } from './src/server/services/shutdown.js';
 
 const DEFAULT_CONFIG: {port: number} = {
 	port: 3000,
 };
-
-/*
- * Log and exit on request. This doesn't wait for pending saves: those can be
- * lost, but helpers/fileio writes to a temporary file and renames it, so the
- * JSON files don't get corrupted.
- */
-function shutDown(signalDescription: string): never {
-	logger.info(`Shutting down from ${signalDescription}...`);
-	return process.exit();
-}
-process.on('SIGINT', () => {
-	console.log("\n"); //Print newline because CTRL-C usually causes "^C" to get printed to the terminal, and we want the next log message to be on its own line.
-	shutDown('SIGINT (Ctrl-C)');
-});
-// `docker stop` sends SIGTERM.
-process.on('SIGTERM', () => shutDown('SIGTERM'));
 
 function readConfigWithDefault(config: AppConfig, strFieldName: keyof typeof DEFAULT_CONFIG): number {
 	return config[strFieldName] ?? DEFAULT_CONFIG[strFieldName];
@@ -268,15 +253,16 @@ const listenPort = runtimeSettings.port ?? readConfigWithDefault(config, 'port')
 server.listen(listenPort, runtimeSettings.bindHost);
 logger.info(util.format("Nailbox is running on %s:%d.", runtimeSettings.bindHost ?? '(all interfaces)', listenPort));
 
-startFollowUpReminderWatcher({
+	const followUpWatcher = startFollowUpReminderWatcher({
 	intervalMs: 60 * 1000,
 	logger,
 	notifyThreadsChanged: (reason: string) => threadUpdatesNotifier.notifyThreadsChanged(reason),
 	listRaisedThreadIds: () => threadService.listRaisedThreadIds({
 		followUpBusinessDays: config.followUpReminder?.businessDays ?? DEFAULT_FOLLOW_UP_BUSINESS_DAYS,
 	}),
-}).check();
-startGmailPoller({
+	});
+	void followUpWatcher.check();
+	const gmailPoller = startGmailPoller({
 	intervalMs: 5 * 60 * 1000,
 	logger,
 	notifyThreadsChanged: (reason: string) => threadUpdatesNotifier.notifyThreadsChanged(reason),
@@ -284,3 +270,27 @@ startGmailPoller({
 		return withBackgroundGmailApi((gmailRequest) => gmailSyncer.sync(gmailRequest));
 	},
 });
+
+/*
+ * Stop background work and new connections, close WebSockets, then wait for
+ * in-flight requests and all queued writes. The second signal is an emergency
+ * exit, and the grace period stays below Docker's default stop timeout.
+ */
+const shutDown = createShutdownHandler({
+	logger,
+	stopBackgroundWork: async () => {
+		await Promise.all([gmailPoller.stop(), followUpWatcher.stop()]);
+	},
+	closeWebSockets: threadUpdatesNotifier.close,
+	closeServer: () => new Promise<void>((resolve) => server.close(() => resolve())),
+	waitForPendingWrites: async () => {
+		await Promise.all([helpers_fileio.waitForPendingWrites(), threadRepository.waitForPendingWrites()]);
+	},
+	exit: (code = 0): never => process.exit(code),
+});
+process.on('SIGINT', () => {
+	console.log("\n"); // Print a newline because Ctrl-C usually prints "^C".
+	shutDown('SIGINT (Ctrl-C)');
+});
+// `docker stop` sends SIGTERM.
+process.on('SIGTERM', () => shutDown('SIGTERM'));

@@ -180,4 +180,5 @@ export interface ThreadRepository {
 	 * Resolves to whether it was saved.
 	 */
 	saveThreadJson(threadId: string, threadPayload: PersistedThread, options?: {deletionCountAtFetch?: number}): Promise<boolean>;
+	waitForPendingWrites(): Promise<number>;
 }

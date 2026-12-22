@@ -17,8 +17,13 @@ export function startFollowUpReminderWatcher({
 	scheduleInterval?: typeof setInterval;
 }) {
 	let knownRaised: ReadonlySet<string> | null = null;
+	let inFlightCheck: Promise<void> | undefined;
 
 	async function check(): Promise<void> {
+		inFlightCheck = checkImpl();
+		await inFlightCheck;
+	}
+	async function checkImpl(): Promise<void> {
 		try {
 			const raised = new Set(await listRaisedThreadIds());
 			const previous = knownRaised;
@@ -35,5 +40,5 @@ export function startFollowUpReminderWatcher({
 	const intervalId = scheduleInterval(() => {
 		void check();
 	}, intervalMs);
-	return {check, intervalId};
+	return {check, intervalId, async stop(): Promise<void> { clearInterval(intervalId); await inFlightCheck; }};
 }

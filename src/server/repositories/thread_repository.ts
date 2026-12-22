@@ -274,6 +274,7 @@ export function createThreadRepository(dependencies: {
 		readThread,
 		readThreadJson,
 		saveThreadJson,
+		waitForPendingWrites: serializeWrite.drain,
 	};
 }
 

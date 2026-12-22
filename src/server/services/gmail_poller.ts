@@ -12,13 +12,14 @@ export function startGmailPoller({
 	scheduleInterval?: typeof setInterval;
 }) {
 	let pollInFlight = false;
+	let inFlightPoll: Promise<void> | undefined;
 
 	async function runPoll(reason: string): Promise<void> {
 		if (pollInFlight) {
 			return;
 		}
 		pollInFlight = true;
-		try {
+		inFlightPoll = (async () => { try {
 			const result = await pollGmail();
 			const changedThreadIds = Array.isArray(result?.changedThreadIds) ? result.changedThreadIds : [];
 			if (changedThreadIds.length > 0) {
@@ -29,7 +30,8 @@ export function startGmailPoller({
 			logger?.error(`Background Gmail poll failed: ${String(error)}`);
 		} finally {
 			pollInFlight = false;
-		}
+		} })();
+		await inFlightPoll;
 	}
 
 	void runPoll('gmail-poll');
@@ -38,9 +40,9 @@ export function startGmailPoller({
 	}, intervalMs);
 
 	return {
-		stop() {
+		async stop(): Promise<void> {
 			clearInterval(timer);
+			await inFlightPoll;
 		},
 	};
 }
-

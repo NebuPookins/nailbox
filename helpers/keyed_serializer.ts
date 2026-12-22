@@ -5,9 +5,11 @@
  */
 export type KeyedSerializer = <T>(key: string, task: () => Promise<T>) => Promise<T>;
 
-export function createKeyedSerializer(): KeyedSerializer {
+export type PendingTaskDrainer = () => Promise<number>;
+
+export function createKeyedSerializer(): KeyedSerializer & {drain: PendingTaskDrainer} {
 	const pendingTasksByKey = new Map<string, Promise<unknown>>();
-	return function serialize<T>(key: string, task: () => Promise<T>): Promise<T> {
+	const serialize = function serialize<T>(key: string, task: () => Promise<T>): Promise<T> {
 		const previousTask = pendingTasksByKey.get(key) ?? Promise.resolve();
 		const result = previousTask.then(task, task);
 		pendingTasksByKey.set(key, result);
@@ -19,4 +21,12 @@ export function createKeyedSerializer(): KeyedSerializer {
 		result.then(forgetIfLatest, forgetIfLatest);
 		return result;
 	};
+	serialize.drain = async (): Promise<number> => {
+		// Repeat because a task may enqueue another task while shutdown is waiting.
+		while (pendingTasksByKey.size > 0) {
+			await Promise.allSettled(pendingTasksByKey.values());
+		}
+		return 0;
+	};
+	return serialize;
 }

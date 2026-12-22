@@ -73,7 +73,14 @@ async function writeJsonAtomically(serializedJson: string, filePath: string): Pr
  */
 export async function saveJsonToFile(json: unknown, filePath: string): Promise<void> {
 	const serializedJson = JSON.stringify(json);
-	return serializeWritesByPath(path.resolve(filePath), () => writeJsonAtomically(serializedJson, filePath));
+	return serializeWritesByPath(path.resolve(filePath), () => writeJsonAtomically(serializedJson, filePath)).catch((error) => {
+		logger.error(`Failed writing ${filePath}: ${String(error)}`);
+		throw error;
+	});
+}
+
+export async function waitForPendingWrites(): Promise<number> {
+	return serializeWritesByPath.drain();
 }
 
 export default {
@@ -81,4 +88,5 @@ export default {
 	readJsonFromOptionalFile,
 	ensureDirectoryExists,
 	saveJsonToFile,
+	waitForPendingWrites,
 };

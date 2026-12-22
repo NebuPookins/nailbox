@@ -67,6 +67,13 @@ export function createThreadUpdatesNotifier({
 		});
 	}
 
+	function close(): void {
+		for (const client of clients) {
+			client.destroy();
+		}
+		clients.clear();
+	}
+
 	function handleUpgrade(request: IncomingMessage, socket: Duplex): boolean {
 		if (request.url !== '/ws/threads') {
 			return false;
@@ -102,8 +109,8 @@ export function createThreadUpdatesNotifier({
 	}
 
 	return {
+		close,
 		handleUpgrade,
 		notifyThreadsChanged,
 	};
 }
-
