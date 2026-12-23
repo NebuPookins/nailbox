@@ -1,7 +1,7 @@
 import type {ThreadSortInfo} from './hide_until.js';
 import {isInInbox} from './labels.js';
 import type {BundleDto} from './types/bundle.js';
-import {AWAITING_REPLY_GROUP, groupLabelsFor, STARRED_GROUP, WHEN_I_HAVE_TIME_SUFFIX, type GroupingRule, type GroupingRulesConfig, type SortType} from './types/grouping_rules.js';
+import {AWAITING_REPLY_GROUP, groupLabelsFor, STARRED_GROUP, WHEN_I_HAVE_TIME_SUFFIX, type ReadonlyGroupingRule, type ReadonlyGroupingRulesConfig, type SortType} from './types/grouping_rules.js';
 import type {ThreadSummaryDto, BundleSummaryDto, ThreadRowItem, ThreadGroupDto} from './types/thread.js';
 
 const VISIBILITY_PRIORITY: Record<ThreadSummaryDto['visibility'], number> = {
@@ -59,7 +59,7 @@ export function buildBundleSummary(bundle: BundleDto, memberThreads: ThreadSumma
 	};
 }
 
-export function threadMatchesRule(thread: ThreadSummaryDto, rule: GroupingRule): boolean {
+export function threadMatchesRule(thread: ThreadSummaryDto, rule: ReadonlyGroupingRule): boolean {
 	return rule.conditions.some((condition) => {
 		switch (condition.type) {
 			case 'sender_name':
@@ -78,7 +78,7 @@ export function threadMatchesRule(thread: ThreadSummaryDto, rule: GroupingRule):
 	});
 }
 
-function itemMatchesRule(item: ThreadRowItem, rule: GroupingRule): boolean {
+function itemMatchesRule(item: ThreadRowItem, rule: ReadonlyGroupingRule): boolean {
 	if (item.type !== 'bundle') {
 		return threadMatchesRule(item, rule);
 	}
@@ -114,7 +114,7 @@ function showsInUsualGroups(item: ThreadRowItem): boolean {
 export function groupThreads(
 	threads: ThreadSummaryDto[],
 	bundles: BundleDto[] = [],
-	groupingRules: GroupingRulesConfig,
+	groupingRules: ReadonlyGroupingRulesConfig,
 	hideUntilComparator: (a: ThreadSortInfo, b: ThreadSortInfo) => number,
 	maxItemsPerGroup: number = Infinity,
 ): ThreadGroupDto[] {
@@ -152,7 +152,10 @@ export function groupThreads(
 	const soloThreads = threads.filter((t) => !bundledThreadIds.has(t.threadId));
 
 	// Combine solo threads and bundle items into a single list of row items
-	const allItems: ThreadRowItem[] = [...soloThreads, ...bundleItems];
+	// Sorted before grouping, so each group lists its items by relevance, and
+	// groups that tie (sharing a first item) are ordered by their most relevant
+	// items, never by less relevant ones (see mailboxWindow).
+	const allItems: ThreadRowItem[] = [...soloThreads, ...bundleItems].sort(itemComparator);
 
 	allItems.forEach((item) => {
 		const matchedRuleNames = groupingRules.rules.filter((rule) => itemMatchesRule(item, rule)).map((rule) => rule.name);
@@ -176,7 +179,7 @@ export function groupThreads(
 
 		// Every group gets its own quota of the most relevant items, so a flood of
 		// mail in one group can't crowd the others out.
-		const mostRelevantItems = [...groupedItems[group]].sort(itemComparator).slice(0, maxItemsPerGroup);
+		const mostRelevantItems = groupedItems[group].slice(0, maxItemsPerGroup);
 		const sortedItems = sortType === 'shortest'
 			? mostRelevantItems.sort((a, b) => starredFirst(a, b) || a.totalTimeToReadSeconds - b.totalTimeToReadSeconds)
 			: mostRelevantItems;

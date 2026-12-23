@@ -1,0 +1,144 @@
+/**
+ * The mailbox as raw facts, and the thread list derived from them. The server
+ * sends a window of these facts and the list is computed from it with the same
+ * code, so it can be recomputed as soon as the facts or the time change.
+ */
+import {followUpStatusAt, isListed, type FollowUp} from './follow_up.js';
+import {groupThreads} from './grouping_rules.js';
+import {hideUntilComparator, hideUntilFromRecord, isWhenIHaveTime, visibilityOf, type HideUntil, type ThreadKey} from './hide_until.js';
+import {isInInbox, isStarred} from './labels.js';
+import type {ReadonlyGroupingRulesConfig} from './types/grouping_rules.js';
+import type {PersonDto, ThreadGroupDto, ThreadSummaryDto} from './types/thread.js';
+
+/** What is known about a thread, apart from its hide-until; none of it depends on the time. */
+export interface MailboxThread {
+	readonly threadId: string;
+	readonly senders: ReadonlyArray<Readonly<PersonDto>>;
+	readonly receivers: ReadonlyArray<Readonly<PersonDto>>;
+	readonly lastUpdated: number;
+	readonly subject: string;
+	readonly snippet: string | null;
+	readonly messageIds: readonly string[];
+	readonly labelIds: readonly string[];
+	readonly totalTimeToReadSeconds: number;
+	readonly recentMessageReadTimeSeconds: number;
+	readonly followUp: FollowUp;
+}
+
+/** The hide-until of a thread that was hidden. */
+export type SetHideUntil = Exclude<HideUntil, {readonly type: 'none'}>;
+
+export interface MailboxBundle {
+	readonly bundleId: string;
+	readonly threadIds: readonly string[];
+	readonly createdAt: number;
+}
+
+export interface Mailbox {
+	readonly threads: readonly MailboxThread[];
+	/** By threadId; a thread without one was never hidden. */
+	readonly hideUntils: Readonly<Record<string, SetHideUntil>>;
+	readonly bundles: readonly MailboxBundle[];
+	readonly groupingRules: ReadonlyGroupingRulesConfig;
+}
+
+type HideUntilFor = (thread: ThreadKey) => HideUntil;
+
+export function hideUntilLookup(hideUntils: Readonly<Record<string, HideUntil>>): HideUntilFor {
+	const neverHidden = hideUntilFromRecord(undefined);
+	// hasOwn, so an id such as "constructor" doesn't find an Object property.
+	return ({threadId}) => (Object.hasOwn(hideUntils, threadId) ? hideUntils[threadId] : neverHidden);
+}
+
+/**
+ * The threads that show in the list as of `now`, in no particular order: those
+ * that are listed (see isListed) and not hidden until later.
+ */
+export function listedThreads(threads: readonly MailboxThread[], hideUntilFor: HideUntilFor, now: number): ThreadSummaryDto[] {
+	return threads.flatMap(({followUp, ...thread}): ThreadSummaryDto[] => {
+		const status = followUpStatusAt(followUp, now);
+		if (!isListed(isInInbox(thread), status)) {
+			return [];
+		}
+		const hideUntil = hideUntilFor(thread);
+		const visibility = visibilityOf(hideUntil, thread.lastUpdated, now);
+		if (visibility === 'hidden') {
+			return [];
+		}
+		return [{
+			...thread,
+			type: 'thread',
+			senders: [...thread.senders],
+			receivers: [...thread.receivers],
+			messageIds: [...thread.messageIds],
+			labelIds: [...thread.labelIds],
+			visibility,
+			isWhenIHaveTime: isWhenIHaveTime(hideUntil),
+			awaitingReply: status.kind === 'raised',
+			starred: isStarred(thread),
+		}];
+	});
+}
+
+/** The grouped thread list as of `now`, with at most maxItemsPerGroup rows in each group. */
+export function mailboxView(mailbox: Mailbox, now: number, maxItemsPerGroup: number): ThreadGroupDto[] {
+	const hideUntilFor = hideUntilLookup(mailbox.hideUntils);
+	return groupThreads(
+		listedThreads(mailbox.threads, hideUntilFor, now),
+		mailbox.bundles.map((bundle) => ({...bundle, threadIds: [...bundle.threadIds]})),
+		mailbox.groupingRules,
+		hideUntilComparator(hideUntilFor, now),
+		maxItemsPerGroup,
+	);
+}
+
+/** threadIds plus every thread bundled with any of them. */
+function withBundleMates(threadIds: ReadonlySet<string>, bundles: readonly MailboxBundle[]): ReadonlySet<string> {
+	const expanded = new Set([
+		...threadIds,
+		...bundles.filter((bundle) => bundle.threadIds.some((id) => threadIds.has(id))).flatMap((bundle) => bundle.threadIds),
+	]);
+	// Repeats in case a thread is in several bundles.
+	return expanded.size === threadIds.size ? expanded : withBundleMates(expanded, bundles);
+}
+
+/**
+ * The part of the mailbox worth sending to a client:
+ * - the threads in the top itemsPerGroup items of every group as of `now`;
+ * - the threads that start to show, or are raised by the follow-up reminder,
+ *   within lookaheadMs;
+ * - the bundle-mates of both, so that bundles stay whole.
+ *
+ * For any maxItemsPerGroup up to itemsPerGroup, mailboxView of the result
+ * equals mailboxView of the whole mailbox as of the same `now`.
+ */
+export function mailboxWindow(
+	mailbox: Mailbox,
+	now: number,
+	{itemsPerGroup, lookaheadMs}: {itemsPerGroup: number; lookaheadMs: number},
+): Mailbox {
+	const later = now + lookaheadMs;
+	const hideUntilFor = hideUntilLookup(mailbox.hideUntils);
+
+	const topThreadIds = mailboxView(mailbox, now, itemsPerGroup)
+		.flatMap((group) => group.items)
+		.flatMap((item) => (item.type === 'bundle' ? item.threadIds : [item.threadId]));
+	const listedNow = new Set(listedThreads(mailbox.threads, hideUntilFor, now).map((thread) => thread.threadId));
+	const startingToShow = listedThreads(mailbox.threads, hideUntilFor, later)
+		.map((thread) => thread.threadId)
+		.filter((threadId) => !listedNow.has(threadId));
+	const comingDue = mailbox.threads
+		.filter(({followUp}) => followUpStatusAt(followUp, now).kind !== 'raised' && followUpStatusAt(followUp, later).kind === 'raised')
+		.map((thread) => thread.threadId);
+
+	const included = withBundleMates(new Set([...topThreadIds, ...startingToShow, ...comingDue]), mailbox.bundles);
+	const threads = mailbox.threads.filter((thread) => included.has(thread.threadId));
+	return {
+		threads,
+		hideUntils: Object.fromEntries(threads.flatMap(({threadId}) => (
+			Object.hasOwn(mailbox.hideUntils, threadId) ? [[threadId, mailbox.hideUntils[threadId]] as const] : []
+		))),
+		bundles: mailbox.bundles.filter((bundle) => bundle.threadIds.some((id) => included.has(id))),
+		groupingRules: mailbox.groupingRules,
+	};
+}

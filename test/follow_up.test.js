@@ -6,7 +6,9 @@ import {
 	addBusinessDays,
 	emptyFollowUpState,
 	followUpFactsOf,
+	followUpOf,
 	followUpStatus,
+	followUpStatusAt,
 	ignoreReplies,
 	markNoReplyNeeded,
 	replyMessageIds,
@@ -122,6 +124,27 @@ test('"Not a real reply" ignores every reply since my latest message and hides t
 	assert.equal(statusOf(messages, { state: ignored, now: FRIDAY_3PM + 30 * DAY }).kind, 'raised');
 	// Undo makes them count again.
 	assert.equal(statusOf(messages, { state: unignoreReplies(ignored, 't1', ['r1', 'r2']), now: FRIDAY_3PM + 30 * DAY }).kind, 'untracked');
+});
+
+test('followUpOf says when a thread I wrote in is raised, or that a reply or nothing is tracked', () => {
+	const sent = sentByMe({ id: 's1', at: FRIDAY_3PM });
+	const replied = [sent, receivedFrom({ id: 'r1', from: ALICE, at: FRIDAY_3PM + 1 })];
+	const wednesday3pm = new Date(2026, 10, 18, 15).getTime();
+	const of = (messages, state = emptyFollowUpState(0)) => followUpOf({ threadId: 't1', facts: factsOf(messages), state, businessDays: 3 });
+
+	assert.deepEqual(of([sent]), { kind: 'waiting', raiseAt: wednesday3pm, hiddenUntilRaised: false });
+	assert.deepEqual(of(replied), { kind: 'replied', raiseAt: wednesday3pm });
+	assert.deepEqual(of(replied, ignoreReplies(emptyFollowUpState(0), 't1', ['r1'])), { kind: 'waiting', raiseAt: wednesday3pm, hiddenUntilRaised: true });
+	assert.deepEqual(of([sent], markNoReplyNeeded(emptyFollowUpState(0), 't1', 's1')), { kind: 'untracked' });
+	assert.deepEqual(of([receivedFrom({ id: 'r0', from: ALICE, at: FRIDAY_3PM })]), { kind: 'untracked' });
+});
+
+test('followUpStatusAt raises a waiting thread from raiseAt on, and never a replied one', () => {
+	const waiting = { kind: 'waiting', raiseAt: FRIDAY_3PM, hiddenUntilRaised: true };
+
+	assert.deepEqual(followUpStatusAt(waiting, FRIDAY_3PM - 1), { kind: 'waiting', hiddenUntilRaised: true });
+	assert.deepEqual(followUpStatusAt(waiting, FRIDAY_3PM), { kind: 'raised' });
+	assert.deepEqual(followUpStatusAt({ kind: 'replied', raiseAt: FRIDAY_3PM }, FRIDAY_3PM + DAY), { kind: 'untracked' });
 });
 
 function summaryOf(messageData, labelIds) {

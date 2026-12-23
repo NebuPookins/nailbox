@@ -2,13 +2,14 @@ import type {GroupingCondition, GroupingRule, GroupingRulesConfig} from '../../s
 import {ANTHROPIC_MODELS, MAX_FOLLOW_UP_BUSINESS_DAYS, RENDER_MODES, senderKeyFor, type AnthropicConfig, type AppConfig, type FollowUpReminderConfig, type GoogleOAuthSetupDto, type ProfileSetupDto, type RenderMode, type SenderRenderModeDto, type SenderRenderModes, type TrustedImageSenderDto, type TrustedImageSenders} from '../types/config.js';
 import type {GoogleOAuthConfig, GmailMoveThreadDto, GmailMoveThreadResponseDto, GmailSendMessageDto, Rfc2822RequestDto} from '../types/auth.js';
 import {emptyFollowUpState, type FollowUpState} from '../../shared/follow_up.js';
+import {isStarred} from '../../shared/labels.js';
 import type {
 	PersistedMessage,
 	PersistedThread,
 	HideUntilDto,
 	ThreadMessageDto,
 } from '../types/thread.js';
-import type {PersonDto, ThreadSummaryDto} from '../../shared/types/thread.js';
+import type {PersonDto, ThreadSummaryDto, ThreadSummaryFields} from '../../shared/types/thread.js';
 
 /**
  * Whether value has the shape of a Gmail thread ID, which is also the file
@@ -16,11 +17,6 @@ import type {PersonDto, ThreadSummaryDto} from '../../shared/types/thread.js';
  */
 export function isThreadId(value: string): boolean {
 	return /^[0-9a-z]+$/.test(value);
-}
-
-/** Whether Gmail's star is on the message, or on any message of the thread (whose labels are its messages' union). */
-export function isStarred(message: {labelIds?: unknown}): boolean {
-	return Array.isArray(message.labelIds) && message.labelIds.includes('STARRED');
 }
 
 function makeValidationError(message: string): Error & {code: string} {
@@ -339,7 +335,8 @@ function normalizePerson(value: unknown, name: string): PersonDto {
 	};
 }
 
-export function normalizeThreadSummaryDto(value: unknown): ThreadSummaryDto {
+/** The parts of a thread summary that don't depend on the time or on the user's later choices. */
+export function normalizeThreadSummaryFields(value: unknown): Omit<ThreadSummaryFields, 'type' | 'followUpFacts'> {
 	assertObject(value, 'threadSummary');
 	const threadId = value['threadId'];
 	assertString(threadId, 'threadSummary.threadId');
@@ -359,23 +356,11 @@ export function normalizeThreadSummaryDto(value: unknown): ThreadSummaryDto {
 	assertStringArray(messageIds, 'threadSummary.messageIds');
 	const labelIds = value['labelIds'];
 	assertStringArray(labelIds, 'threadSummary.labelIds');
-	const visibility = value['visibility'];
-	assertString(visibility, 'threadSummary.visibility');
-	assertOneOf(visibility, ['updated', 'visible', 'when-i-have-time', 'hidden', 'stale'] as const, 'threadSummary.visibility');
-	const isWhenIHaveTime = value['isWhenIHaveTime'];
-	if (typeof isWhenIHaveTime !== 'boolean') {
-		throw makeValidationError('threadSummary.isWhenIHaveTime must be a boolean');
-	}
 	const totalTimeToReadSeconds = value['totalTimeToReadSeconds'];
 	assertNumber(totalTimeToReadSeconds, 'threadSummary.totalTimeToReadSeconds');
 	const recentMessageReadTimeSeconds = value['recentMessageReadTimeSeconds'];
 	assertNumber(recentMessageReadTimeSeconds, 'threadSummary.recentMessageReadTimeSeconds');
-	const awaitingReply = value['awaitingReply'];
-	if (typeof awaitingReply !== 'boolean') {
-		throw makeValidationError('threadSummary.awaitingReply must be a boolean');
-	}
 	return {
-		type: 'thread' as const,
 		threadId,
 		senders: senders.map((sender, index) => normalizePerson(sender, `threadSummary.senders[${index}]`)),
 		receivers: receivers.map((receiver, index) => normalizePerson(receiver, `threadSummary.receivers[${index}]`)),
@@ -384,12 +369,32 @@ export function normalizeThreadSummaryDto(value: unknown): ThreadSummaryDto {
 		snippet,
 		messageIds: [...messageIds],
 		labelIds: [...labelIds],
-		visibility,
-		isWhenIHaveTime,
 		totalTimeToReadSeconds,
 		recentMessageReadTimeSeconds,
+	};
+}
+
+export function normalizeThreadSummaryDto(value: unknown): ThreadSummaryDto {
+	assertObject(value, 'threadSummary');
+	const fields = normalizeThreadSummaryFields(value);
+	const visibility = value['visibility'];
+	assertString(visibility, 'threadSummary.visibility');
+	assertOneOf(visibility, ['updated', 'visible', 'when-i-have-time', 'hidden', 'stale'] as const, 'threadSummary.visibility');
+	const isWhenIHaveTime = value['isWhenIHaveTime'];
+	if (typeof isWhenIHaveTime !== 'boolean') {
+		throw makeValidationError('threadSummary.isWhenIHaveTime must be a boolean');
+	}
+	const awaitingReply = value['awaitingReply'];
+	if (typeof awaitingReply !== 'boolean') {
+		throw makeValidationError('threadSummary.awaitingReply must be a boolean');
+	}
+	return {
+		type: 'thread' as const,
+		...fields,
+		visibility,
+		isWhenIHaveTime,
 		awaitingReply,
-		starred: isStarred({labelIds}),
+		starred: isStarred(fields),
 	};
 }
 

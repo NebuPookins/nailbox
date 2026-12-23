@@ -8,24 +8,27 @@ import {
 	DEFAULT_FOLLOW_UP_BUSINESS_DAYS,
 	emptyFollowUpState,
 	followUpFactsOf,
+	followUpOf,
 	followUpStatus,
 	isAwaitingReply,
-	isListed,
 	replyMessageIds,
 	type FollowUpFacts,
 } from '../../shared/follow_up.js';
-import {isWhenIHaveTime, visibilityOf} from '../../shared/hide_until.js';
+import type {HideUntil, ThreadKey} from '../../shared/hide_until.js';
 import {isInInbox} from '../../shared/labels.js';
+import {hideUntilLookup, listedThreads, type Mailbox, type MailboxThread} from '../../shared/mailbox.js';
 import type {FollowUpRepository} from '../repositories/follow_up_repository.js';
 import {countWords, htmlToPlainText, readTimeSecondsFor, sanitizeEmailHtml} from './email_html.js';
 import {verifySender} from './sender_verification.js';
 import {
 	isThreadId,
 	normalizeThreadMessageDto,
-	normalizeThreadSummaryDto,
+	normalizeThreadSummaryFields,
 	validateThreadPayload,
 } from '../validation/contracts.js';
 import type {PersistedMessage, PersistedThread, ThreadMessageDto} from '../types/thread.js';
+import type {BundleDto} from '../../shared/types/bundle.js';
+import type {ReadonlyGroupingRulesConfig} from '../../shared/types/grouping_rules.js';
 import type {ThreadSummaryDto, ThreadSummaryFields} from '../../shared/types/thread.js';
 
 const logger = createLogger({filename: 'src/server/services/thread_service.ts', level: 'info'});
@@ -125,6 +128,54 @@ export function createThreadService(dependencies: {
 	}
 
 	/**
+	 * Every cached thread as a mailbox holds it, with its hide-until. A thread
+	 * that can't be processed is logged and left out.
+	 */
+	async function readMailboxThreads({hideUntils, followUpBusinessDays}: {
+		hideUntils: {get(thread: ThreadKey): HideUntil};
+		followUpBusinessDays: number;
+	}): Promise<Array<{thread: MailboxThread; hideUntil: HideUntil}>> {
+		const summaries: readonly ThreadSummaryFields[] = await repository.listThreadSummaries();
+		const followUpState = followUps.read();
+		return summaries.flatMap((summary) => {
+			const {threadId, lastUpdated} = summary;
+			try {
+				const followUp = followUpOf({threadId, facts: summary.followUpFacts, state: followUpState, businessDays: followUpBusinessDays});
+				return [{
+					thread: {...normalizeThreadSummaryFields(summary), followUp},
+					hideUntil: hideUntils.get({threadId, lastUpdated}),
+				}];
+			} catch (error) {
+				logger.warn(`Couldn't add a thread to the mailbox. Skipping it and continuing. threadId=${threadId} followUpBusinessDays=${followUpBusinessDays} ${util.inspect(error)}`);
+				return [];
+			}
+		});
+	}
+
+	/** The raw facts that the thread list is derived from (see mailboxView), for every cached thread. */
+	async function getMailbox({
+		hideUntils,
+		bundles: bundleList,
+		groupingRules,
+		followUpBusinessDays = DEFAULT_FOLLOW_UP_BUSINESS_DAYS,
+	}: {
+		hideUntils: {get(thread: ThreadKey): HideUntil};
+		bundles: readonly BundleDto[];
+		groupingRules: ReadonlyGroupingRulesConfig;
+		followUpBusinessDays?: number;
+	}): Promise<Mailbox> {
+		const entries = await readMailboxThreads({hideUntils, followUpBusinessDays});
+		return {
+			threads: entries.map(({thread}) => thread),
+			hideUntils: Object.fromEntries(entries.flatMap(({thread, hideUntil}) => (
+				hideUntil.type === 'none' ? [] : [[thread.threadId, hideUntil] as const]
+			))),
+			bundles: bundleList,
+			groupingRules,
+		};
+	}
+
+	/**
 	 * The listed threads: those in the inbox plus those raised by the
 	 * follow-up reminder (see isListed), most relevant first.
 	 */
@@ -139,35 +190,10 @@ export function createThreadService(dependencies: {
 		followUpBusinessDays?: number;
 		now?: number;
 	}): Promise<ThreadSummaryDto[]> {
-		const summaries: readonly ThreadSummaryFields[] = await repository.listThreadSummaries();
-		const followUpState = followUps.read();
-		const formattedThreads: ThreadSummaryDto[] = summaries.flatMap(({followUpFacts, ...fields}) => {
-			try {
-				const followUp = followUpStatus({
-					threadId: fields.threadId,
-					facts: followUpFacts,
-					state: followUpState,
-					businessDays: followUpBusinessDays,
-					now,
-				});
-				if (!isListed(isInInbox(fields), followUp)) {
-					return [];
-				}
-				const hideUntil = hideUntils.get({threadId: fields.threadId, lastUpdated: fields.lastUpdated});
-				return [normalizeThreadSummaryDto({
-					...fields,
-					visibility: visibilityOf(hideUntil, fields.lastUpdated, now),
-					isWhenIHaveTime: isWhenIHaveTime(hideUntil),
-					awaitingReply: followUp.kind === 'raised',
-				})];
-			} catch (error) {
-				logger.warn(`Couldn't summarise certain threads in getMostRelevantThreads. Ignoring and continuing. threadId=${fields.threadId} ${util.inspect(error)}`);
-				return [];
-			}
-		}).filter((x) => x.visibility !== 'hidden');
-		formattedThreads.sort(hideUntils.comparator(now));
-		formattedThreads.length = Math.min(formattedThreads.length, limit);
-		return formattedThreads;
+		const entries = await readMailboxThreads({hideUntils, followUpBusinessDays});
+		const hideUntilFor = hideUntilLookup(Object.fromEntries(entries.map(({thread, hideUntil}) => [thread.threadId, hideUntil])));
+		const threads = listedThreads(entries.map(({thread}) => thread), hideUntilFor, now);
+		return threads.toSorted(hideUntils.comparator(now)).slice(0, limit);
 	}
 
 	/** What the cached thread says about my latest message in it; null if it isn't cached or I never wrote in it. */
@@ -221,6 +247,7 @@ export function createThreadService(dependencies: {
 
 	return {
 		cachedFollowUpFacts,
+		getMailbox,
 		getMostRelevantThreads,
 		getThreadMessage,
 		isThreadAwaitingReply,

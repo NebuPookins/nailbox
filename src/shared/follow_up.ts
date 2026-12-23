@@ -179,32 +179,66 @@ export function isAwaitingReply(threadId: string, facts: FollowUpFacts | null, s
 	return watchedSentMessage(threadId, facts, state) !== null && replyMessageIds(threadId, facts, state).length === 0;
 }
 
+/**
+ * What a thread's messages and the user's choices say about following it up,
+ * independent of the time. raiseAt is in epoch ms. It depends on the local
+ * time zone (see addBusinessDays), so only the server computes it.
+ */
+export type FollowUp =
+	| {readonly kind: 'untracked'}
+	/** A reply ended the wait. Marked "Not a real reply", it would be 'waiting' again. */
+	| {readonly kind: 'replied'; readonly raiseAt: number}
+	/**
+	 * Waiting on a reply; raised from raiseAt on. hiddenUntilRaised: the newest
+	 * message was marked "Not a real reply", so the thread stays out of the list
+	 * until the reminder fires.
+	 */
+	| {readonly kind: 'waiting'; readonly raiseAt: number; readonly hiddenUntilRaised: boolean};
+
+export function followUpOf({threadId, facts, state, businessDays}: {
+	threadId: string;
+	facts: FollowUpFacts | null;
+	state: FollowUpState;
+	businessDays: number;
+}): FollowUp {
+	const sent = watchedSentMessage(threadId, facts, state);
+	if (sent === null || facts === null) {
+		return {kind: 'untracked'};
+	}
+	const raiseAt = addBusinessDays(sent.sentAt, businessDays);
+	if (!isAwaitingReply(threadId, facts, state)) {
+		return {kind: 'replied', raiseAt};
+	}
+	const newestMessage = facts.laterMessages.at(-1);
+	const ignored = state.notRealReplies[threadId] ?? [];
+	return {kind: 'waiting', raiseAt, hiddenUntilRaised: newestMessage !== undefined && ignored.includes(newestMessage.messageId)};
+}
+
 export type FollowUpStatus =
 	| {readonly kind: 'untracked'}
-	/**
-	 * Waiting on a reply, not raised yet. hiddenUntilRaised: the newest message
-	 * was marked "Not a real reply", so the thread stays out of the list until
-	 * the reminder fires.
-	 */
+	/** Waiting on a reply, not raised yet; see FollowUp's hiddenUntilRaised. */
 	| {readonly kind: 'waiting'; readonly hiddenUntilRaised: boolean}
 	| {readonly kind: 'raised'};
 
-export function followUpStatus({threadId, facts, state, businessDays, now}: {
+/** Where the follow-up stands as of `now`. */
+export function followUpStatusAt(followUp: FollowUp, now: number): FollowUpStatus {
+	switch (followUp.kind) {
+		case 'untracked':
+		case 'replied':
+			return {kind: 'untracked'};
+		case 'waiting':
+			return now >= followUp.raiseAt ? {kind: 'raised'} : {kind: 'waiting', hiddenUntilRaised: followUp.hiddenUntilRaised};
+	}
+}
+
+export function followUpStatus({now, ...thread}: {
 	threadId: string;
 	facts: FollowUpFacts | null;
 	state: FollowUpState;
 	businessDays: number;
 	now: number;
 }): FollowUpStatus {
-	if (facts === null || !isAwaitingReply(threadId, facts, state)) {
-		return {kind: 'untracked'};
-	}
-	if (now >= addBusinessDays(facts.latestSent.sentAt, businessDays)) {
-		return {kind: 'raised'};
-	}
-	const newestMessage = facts.laterMessages.at(-1);
-	const ignored = state.notRealReplies[threadId] ?? [];
-	return {kind: 'waiting', hiddenUntilRaised: newestMessage !== undefined && ignored.includes(newestMessage.messageId)};
+	return followUpStatusAt(followUpOf(thread), now);
 }
 
 /**

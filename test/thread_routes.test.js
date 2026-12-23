@@ -5,6 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { HideUntilData } from '../models/hide_until.js';
 import registerThreadRoutes from '../src/server/routes/thread_routes.js';
 import { createThreadRepository } from '../src/server/repositories/thread_repository.js';
 import { createThreadService } from '../src/server/services/thread_service.js';
@@ -385,4 +386,80 @@ test('message summary route summarizes one message and persists the result', asy
 	assert.equal(res.body.summary, 'Action: Pay $12 by Friday.');
 	assert.equal(savedSummaries.length, 1);
 	assert.equal(savedSummaries[0].messageId, 'def456');
+});
+
+function summary(threadId, overrides = {}) {
+	return {
+		type: 'thread',
+		threadId,
+		senders: [{ name: 'Al', email: 'al@work.com' }],
+		receivers: [],
+		lastUpdated: 5,
+		subject: 'Subject',
+		snippet: null,
+		messageIds: ['m1'],
+		labelIds: ['INBOX', 'STARRED'],
+		totalTimeToReadSeconds: 3,
+		recentMessageReadTimeSeconds: 2,
+		followUpFacts: null,
+		...overrides,
+	};
+}
+
+const WORK_RULES = {
+	rules: [{ name: 'Work', priority: 10, sortType: 'mostRecent', conditions: [{ type: 'sender_email', value: '@work.com' }] }],
+};
+
+const BUNDLE = { bundleId: 'b1', threadIds: ['good', 'other'], createdAt: 1 };
+
+async function getWithBrokenRecords(path) {
+	const app = createFakeApp();
+	const threadRepository = {
+		listThreadSummaries: async () => [
+			summary('good'),
+			summary('other', { labelIds: ['INBOX'] }),
+			// A malformed hide-until record, and a malformed summary.
+			summary('badrecord'),
+			summary('badsummary', { subject: null }),
+		],
+	};
+	registerThreadRoutes(app, {
+		bundles: { listBundles: () => [BUNDLE] },
+		config: { emailGroupingRules: WORK_RULES },
+		hideUntils: new HideUntilData({
+			other: { type: 'timestamp', value: 20, hiddenOn: 10 },
+			badrecord: { type: 'timestamp' },
+		}),
+		logger: { error() {}, info() {}, warn() {} },
+		threadRepository,
+		threadService: createThreadService({ threadRepository }),
+	});
+	const res = createFakeResponse();
+	await findStringRoute(app, 'GET', path)({}, res);
+	return res;
+}
+
+test('GET mailbox sends the raw facts, skipping threads it cannot process', async () => {
+	const res = await getWithBrokenRecords('/api/mailbox');
+
+	const { followUpFacts: _facts, type: _type, ...good } = summary('good');
+	const { followUpFacts: _otherFacts, type: _otherType, ...other } = summary('other', { labelIds: ['INBOX'] });
+	assert.equal(res.statusCode, 200);
+	assert.deepEqual(JSON.parse(JSON.stringify(res.body)), {
+		threads: [{ ...good, followUp: { kind: 'untracked' } }, { ...other, followUp: { kind: 'untracked' } }],
+		hideUntils: { other: { type: 'timestamp', value: 20, hiddenOn: 10 } },
+		bundles: [BUNDLE],
+		groupingRules: WORK_RULES,
+	});
+});
+
+test('GET grouped threads groups the threads it can process', async () => {
+	const res = await getWithBrokenRecords('/api/threads/grouped');
+
+	assert.equal(res.statusCode, 200);
+	assert.deepEqual(
+		res.body.map((group) => [group.label, group.items.map((item) => item.bundleId ?? item.threadId)]),
+		[['Starred', ['b1']], ['Work', ['b1']]],
+	);
+	assert.deepEqual(res.body[0].items[0].memberThreads.map((member) => member.threadId), ['good', 'other']);
 });

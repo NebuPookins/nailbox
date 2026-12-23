@@ -4,7 +4,7 @@ import type {Application, Request, Response} from 'express';
 
 import {DEFAULT_FOLLOW_UP_BUSINESS_DAYS} from '../../shared/follow_up.js';
 import {getEmailGroupingRules} from '../domain/grouping_rules.js';
-import {groupThreads} from '../../shared/grouping_rules.js';
+import {mailboxView, mailboxWindow, type Mailbox} from '../../shared/mailbox.js';
 import {removeThreadFromBundle} from '../../../models/bundle.js';
 import {
 	normalizeGroupingRulesConfig,
@@ -18,6 +18,13 @@ import type {PersonDto} from '../../shared/types/thread.js';
 
 /** How many rows each group on the main page shows. */
 const MAX_ITEMS_PER_GROUP = 10;
+/**
+ * How many items of each group GET /api/mailbox sends: far more than are shown,
+ * so the client can fill in rows as the user clears them.
+ */
+const MAILBOX_ITEMS_PER_GROUP = 200;
+/** GET /api/mailbox also sends threads that will start to show this soon. */
+const MAILBOX_LOOKAHEAD_MS = 7 * 24 * 60 * 60 * 1000;
 
 export default function registerThreadRoutes(app: Application, dependencies: any): void {
 	const {
@@ -36,6 +43,16 @@ export default function registerThreadRoutes(app: Application, dependencies: any
 
 	function followUpBusinessDays(): number {
 		return config.followUpReminder?.businessDays ?? DEFAULT_FOLLOW_UP_BUSINESS_DAYS;
+	}
+
+	/** The raw facts about every cached thread. */
+	function readMailbox(): Promise<Mailbox> {
+		return threadService.getMailbox({
+			hideUntils,
+			bundles: dependencies.bundles ? dependencies.bundles.listBundles() : [],
+			groupingRules: getEmailGroupingRules(config),
+			followUpBusinessDays: followUpBusinessDays(),
+		});
 	}
 
 	app.post('/api/threads', async function(req: Request, res: Response) {
@@ -144,26 +161,26 @@ export default function registerThreadRoutes(app: Application, dependencies: any
 		}
 	});
 
-	app.get('/api/threads/grouped', async function(req: Request, res: Response) {
+	app.get('/api/mailbox', async function(req: Request, res: Response) {
 		try {
 			const now = Date.now();
-			const allThreads = await threadService.getMostRelevantThreads({
-				hideUntils,
-				now,
-				limit: Infinity,
-				followUpBusinessDays: followUpBusinessDays(),
+			const window = mailboxWindow(await readMailbox(), now, {
+				itemsPerGroup: MAILBOX_ITEMS_PER_GROUP,
+				lookaheadMs: MAILBOX_LOOKAHEAD_MS,
 			});
-			const bundleList = dependencies.bundles ? dependencies.bundles.listBundles() : [];
-			const orderedGroupThreads = groupThreads(
-				allThreads,
-				bundleList,
-				getEmailGroupingRules(config),
-				hideUntils.comparator(now),
-				MAX_ITEMS_PER_GROUP,
-			);
-			res.status(200).type('application/json').send(orderedGroupThreads);
+			res.status(200).type('application/json').send(window);
 		} catch (error) {
-			logger.error(util.inspect(error));
+			logger.error(`Failed to build the mailbox for GET /api/mailbox: ${util.inspect(error)}`);
+			res.sendStatus(500);
+		}
+	});
+
+	app.get('/api/threads/grouped', async function(req: Request, res: Response) {
+		try {
+			const mailbox = await readMailbox();
+			res.status(200).type('application/json').send(mailboxView(mailbox, Date.now(), MAX_ITEMS_PER_GROUP));
+		} catch (error) {
+			logger.error(`Failed to group threads for GET /api/threads/grouped: ${util.inspect(error)}`);
 			res.sendStatus(500);
 		}
 	});

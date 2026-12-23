@@ -18,6 +18,18 @@ export interface GroupingRulesConfig {
 	rules: GroupingRule[];
 }
 
+/** A rule as read, not edited; a GroupingRule is one of these. */
+export interface ReadonlyGroupingRule {
+	readonly name: string;
+	readonly priority: number;
+	readonly sortType: SortType;
+	readonly conditions: ReadonlyArray<Readonly<GroupingCondition>>;
+}
+
+export interface ReadonlyGroupingRulesConfig {
+	readonly rules: readonly ReadonlyGroupingRule[];
+}
+
 export const WHEN_I_HAVE_TIME_SUFFIX = ' - When I Have Time';
 
 /** The group every starred item is also shown in, above all other groups. */

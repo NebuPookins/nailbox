@@ -1,4 +1,5 @@
 import util from 'util';
+import compression from 'compression';
 import { createServer } from 'node:http';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import {createLogger} from './helpers/logger.js';
@@ -185,6 +186,10 @@ const app = express();
 app.set('trust proxy', 'loopback');
 // First, before static files and body parsing: reject DNS-rebinding and cross-site requests.
 app.use(createRequestGuardMiddleware(runtimeSettings, logger));
+// Before the static files and routes, so it covers both (WebSocket upgrades
+// don't pass through here). A partial response (206) is left alone, as its
+// Content-Range describes the uncompressed bytes.
+app.use(compression({filter: (req, res) => res.statusCode !== 206 && compression.filter(req, res)}));
 // Bundled assets have content hashes in their names (see
 // scripts/build_frontend.mjs), so they never change.
 const FINGERPRINTED_ASSET = /-[A-Z0-9]{8}\.[a-z0-9]+$/;
