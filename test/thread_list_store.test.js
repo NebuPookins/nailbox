@@ -9,7 +9,7 @@ function createStore(facts) {
 	const renders = [];
 	const store = createThreadListStore({
 		now: () => clock.now,
-		render: (view, pendingStarThreadIds) => renders.push({ view, pendingStarThreadIds }),
+		render: (view, pendingStarThreadIds, animateRemovals) => renders.push({ view, pendingStarThreadIds, animateRemovals }),
 	});
 	store.snapshotReceived(facts, store.snapshotRequested());
 	return { store, clock, shown: () => rowIds(renders.at(-1).view.groups), lastRender: () => renders.at(-1) };
@@ -51,7 +51,7 @@ test('run undoes the action and rethrows when the request rejects', async (t) =>
 	assert.deepEqual(shown(), ['a', 'b']);
 });
 
-test('tick shows snoozed threads once their time passes, and reports a new clock hour once', () => {
+test('tick shows snoozed threads once their time passes, and asks for a new mailbox until one of the new hour arrives', () => {
 	const hideUntils = { a: { type: 'timestamp', value: NOW + 60_000, hiddenOn: NOW } };
 	const { store, clock, shown } = createStore({ ...AB, hideUntils });
 	assert.deepEqual(shown(), ['b']);
@@ -62,25 +62,54 @@ test('tick shows snoozed threads once their time passes, and reports a new clock
 
 	clock.now = NOW + HOUR;
 	assert.equal(store.tick(), true);
+	// The request it led to failed, so it still needs one.
+	store.snapshotRequested();
+	assert.equal(store.tick(), true);
+
+	store.snapshotReceived(AB, store.snapshotRequested());
 	assert.equal(store.tick(), false);
 });
 
-test('a new hour\'s mailbox does not make the threads it leaves out look removed', () => {
+test('a mailbox asked for before the hour ended does not count as the new hour\'s', () => {
+	const { store, clock } = createStore(AB);
+	const requestedAt = store.snapshotRequested();
+	clock.now = NOW + HOUR;
+
+	store.snapshotReceived(AB, requestedAt);
+
+	assert.equal(store.tick(), true);
+});
+
+test('a new hour\'s mailbox does not animate the threads it leaves out as removed', () => {
 	const { store, clock, lastRender } = createStore(AB);
 	clock.now = NOW + HOUR;
 
 	store.snapshotReceived(mailbox([thread('b')]), store.snapshotRequested());
 
-	assert.ok(lastRender().view.listedThreadIds.has('a'));
+	assert.equal(lastRender().animateRemovals, false);
 	assert.deepEqual(rowIds(lastRender().view.groups), ['b']);
 });
 
-test('within an hour, a thread missing from a new mailbox is no longer listed', () => {
+test('within an hour, a thread missing from a new mailbox is animated as removed', () => {
 	const { store, lastRender } = createStore(AB);
 
 	store.snapshotReceived(mailbox([thread('b')]), store.snapshotRequested());
 
+	assert.equal(lastRender().animateRemovals, true);
 	assert.equal(lastRender().view.listedThreadIds.has('a'), false);
+});
+
+test('settling a batch keeps the successes, undoes the failures and leaves the rest pending', () => {
+	const { store, shown } = createStore(mailbox(['a', 'b', 'c'].map((id, index) => thread(id, { lastUpdated: NOW - index }))));
+	const settle = store.begin(['a', 'b', 'c'].map((id) => ({ type: 'leave-inbox', threadIds: [id], to: { kind: 'archive' } })));
+	assert.deepEqual(shown(), []);
+
+	settle((index) => [true, false, undefined][index]);
+	assert.deepEqual(shown(), ['b']);
+
+	// "c" is still pending, so can still be undone.
+	settle((index) => (index === 2 ? false : undefined));
+	assert.deepEqual(shown(), ['b', 'c']);
 });
 
 test('a star is reported as pending until its request ends', async () => {

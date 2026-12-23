@@ -2,20 +2,20 @@ import type {GroupingCondition, GroupingRule, GroupingRulesConfig} from '../../s
 import {ANTHROPIC_MODELS, MAX_FOLLOW_UP_BUSINESS_DAYS, RENDER_MODES, senderKeyFor, type AnthropicConfig, type AppConfig, type FollowUpReminderConfig, type GoogleOAuthSetupDto, type ProfileSetupDto, type RenderMode, type SenderRenderModeDto, type SenderRenderModes, type TrustedImageSenderDto, type TrustedImageSenders} from '../types/config.js';
 import type {GoogleOAuthConfig, GmailMoveThreadDto, GmailMoveThreadResponseDto, GmailSendMessageDto, Rfc2822RequestDto} from '../types/auth.js';
 import {emptyFollowUpState, type FollowUpState} from '../../shared/follow_up.js';
-import {isStarred} from '../../shared/labels.js';
 import type {
 	PersistedMessage,
 	PersistedThread,
 	HideUntilDto,
 	ThreadMessageDto,
 } from '../types/thread.js';
-import type {PersonDto, ThreadSummaryDto, ThreadSummaryFields} from '../../shared/types/thread.js';
+import type {PersonDto, ThreadSummaryFields} from '../../shared/types/thread.js';
 
 /**
- * Whether value has the shape of a Gmail thread ID, which is also the file
- * name a thread is cached under.
+ * Whether value has the shape of a Gmail thread or message ID, which is
+ * lower-case alphanumeric. A thread's ID is also the file name it is cached
+ * under.
  */
-export function isThreadId(value: string): boolean {
+export function isGmailId(value: string): boolean {
 	return /^[0-9a-z]+$/.test(value);
 }
 
@@ -379,30 +379,6 @@ export function normalizeThreadSummaryFields(value: unknown): Omit<ThreadSummary
 	};
 }
 
-export function normalizeThreadSummaryDto(value: unknown): ThreadSummaryDto {
-	assertObject(value, 'threadSummary');
-	const fields = normalizeThreadSummaryFields(value);
-	const visibility = value['visibility'];
-	assertString(visibility, 'threadSummary.visibility');
-	assertOneOf(visibility, ['updated', 'visible', 'when-i-have-time', 'hidden', 'stale'] as const, 'threadSummary.visibility');
-	const isWhenIHaveTime = value['isWhenIHaveTime'];
-	if (typeof isWhenIHaveTime !== 'boolean') {
-		throw makeValidationError('threadSummary.isWhenIHaveTime must be a boolean');
-	}
-	const awaitingReply = value['awaitingReply'];
-	if (typeof awaitingReply !== 'boolean') {
-		throw makeValidationError('threadSummary.awaitingReply must be a boolean');
-	}
-	return {
-		type: 'thread' as const,
-		...fields,
-		visibility,
-		isWhenIHaveTime,
-		awaitingReply,
-		starred: isStarred(fields),
-	};
-}
-
 /**
  * Reads data/followUps.json. A missing file, or one without trackingSince,
  * starts tracking at `now`.
@@ -497,11 +473,11 @@ export function normalizeThreadMessageDto(value: unknown): ThreadMessageDto {
 	};
 }
 
-/** Gmail message ids, which are lower-case alphanumeric. */
+/** Gmail message ids. */
 function normalizeSeenIds(value: unknown, name: string): string[] {
 	assertStringArray(value, name);
 	value.forEach((id, index) => {
-		if (!/^[a-z0-9]+$/.test(id)) {
+		if (!isGmailId(id)) {
 			throw makeValidationError(`${name}[${index}] is not a message id: ${JSON.stringify(id)}`);
 		}
 	});
@@ -534,13 +510,10 @@ function normalizeSeenThrough(value: unknown, name: string): number {
 	return value;
 }
 
-/** How far the user had seen into each member of a bundle they are hiding; empty if not said. */
+/** How far the user had seen into each member of a bundle they are hiding, by threadId. */
 export function normalizeBundleSeenThroughDto(value: unknown): ReadonlyMap<string, number> {
 	assertObject(value, 'hideUntil');
 	const byThreadId = value['seenThroughByThreadId'];
-	if (byThreadId === undefined) {
-		return new Map();
-	}
 	assertObject(byThreadId, 'seenThroughByThreadId');
 	return new Map(Object.entries(byThreadId).map(([threadId, time]) => (
 		[threadId, normalizeSeenThrough(time, `seenThroughByThreadId.${threadId}`)]

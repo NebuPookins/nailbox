@@ -1,8 +1,8 @@
 import assert from 'assert';
-import crypto from 'crypto';
 
 import fileio from '../helpers/fileio.js';
 import {newBundleId} from '../src/shared/bundle_id.js';
+import {membersAfterLeaving} from '../src/shared/bundle_members.js';
 
 const PATH_TO_BUNDLES = 'data/bundles.json';
 
@@ -47,7 +47,7 @@ export class BundleData {
 	 * @param bundleId the new bundle's id, which must not be in use; generated if not given
 	 * @return the new bundleId
 	 */
-	createBundle(threadIds: string[], bundleId: string = newBundleId((bytes) => crypto.getRandomValues(bytes))): string {
+	createBundle(threadIds: string[], bundleId: string = newBundleId()): string {
 		assert(Array.isArray(threadIds) && threadIds.length >= 2, 'createBundle requires at least 2 threadIds.');
 		assert(!Object.hasOwn(this._jsonData, bundleId), `Bundle ${bundleId} already exists.`);
 		this._jsonData[bundleId] = {
@@ -81,8 +81,8 @@ export class BundleData {
 export async function removeThreadFromBundle(bundles: BundleData | undefined, threadId: string): Promise<void> {
 	const bundle = bundles?.getBundleForThread(threadId);
 	if (!bundles || !bundle) return;
-	const remainingThreadIds = bundle.threadIds.filter((id) => id !== threadId);
-	if (remainingThreadIds.length < 2) {
+	const remainingThreadIds = membersAfterLeaving(bundle.threadIds, new Set([threadId]));
+	if (remainingThreadIds === null) {
 		bundles.deleteBundle(bundle.bundleId);
 	} else {
 		bundles.updateBundle(bundle.bundleId, remainingThreadIds);

@@ -8,6 +8,7 @@
  * may reflect it already.
  */
 import type {FollowUp} from './follow_up.js';
+import {membersAfterLeaving} from './bundle_members.js';
 import {isInInbox} from './labels.js';
 import type {Mailbox, MailboxBundle, MailboxThread, SetHideUntil} from './mailbox.js';
 
@@ -28,7 +29,8 @@ export type MailboxAction =
 	| {readonly type: 'leave-inbox'; readonly threadIds: readonly string[]; readonly to: InboxExit}
 	/** Undoes leave-inbox. removedLabelIds are the labels the server takes off again. */
 	| {readonly type: 'restore'; readonly threads: readonly CapturedThread[]; readonly removedLabelIds: readonly string[]}
-	| {readonly type: 'hide'; readonly threadIds: readonly string[]; readonly hideUntil: SetHideUntil}
+	/** Hides each thread until its own hide-until, by threadId. */
+	| {readonly type: 'hide'; readonly hideUntils: Readonly<Record<string, SetHideUntil>>}
 	| {readonly type: 'set-starred'; readonly threadId: string; readonly starred: boolean}
 	/** "No reply needed", "Not a real reply" and their Undos. */
 	| {readonly type: 'set-follow-up'; readonly captured: CapturedThread; readonly followUp: FollowUp}
@@ -74,15 +76,16 @@ function changeThreads(mailbox: Mailbox, threadIds: readonly string[], change: (
 function unbundle(bundles: readonly MailboxBundle[], threadIds: readonly string[]): MailboxBundle[] {
 	const leaving = new Set(threadIds);
 	return bundles.flatMap((bundle) => {
-		const remaining = bundle.threadIds.filter((threadId) => !leaving.has(threadId));
-		if (remaining.length === bundle.threadIds.length) {
+		if (!bundle.threadIds.some((threadId) => leaving.has(threadId))) {
 			return [bundle];
 		}
-		return remaining.length < 2 ? [] : [{...bundle, threadIds: remaining}];
+		const remaining = membersAfterLeaving(bundle.threadIds, leaving);
+		return remaining === null ? [] : [{...bundle, threadIds: remaining}];
 	});
 }
 
-function labelChangeFor(to: InboxExit): {added?: readonly string[]; removed: readonly string[]} {
+/** The labels that leaving the inbox this way adds to and removes from a thread. */
+export function labelChangeFor(to: InboxExit): {added?: readonly string[]; removed: readonly string[]} {
 	switch (to.kind) {
 		case 'archive':
 			return {removed: ['INBOX']};
@@ -147,10 +150,7 @@ export function applyAction(mailbox: Mailbox, action: MailboxAction): Mailbox {
 		case 'restore':
 			return action.threads.reduce((result, captured) => restore(result, captured, action.removedLabelIds), mailbox);
 		case 'hide':
-			return {
-				...mailbox,
-				hideUntils: {...mailbox.hideUntils, ...Object.fromEntries(action.threadIds.map((threadId) => [threadId, action.hideUntil]))},
-			};
+			return {...mailbox, hideUntils: {...mailbox.hideUntils, ...action.hideUntils}};
 		case 'set-starred':
 			return changeThreads(mailbox, [action.threadId], (thread) => ({
 				...thread,

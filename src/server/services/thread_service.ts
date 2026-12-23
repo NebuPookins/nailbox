@@ -21,7 +21,7 @@ import type {FollowUpRepository} from '../repositories/follow_up_repository.js';
 import {countWords, htmlToPlainText, readTimeSecondsFor, sanitizeEmailHtml} from './email_html.js';
 import {verifySender} from './sender_verification.js';
 import {
-	isThreadId,
+	isGmailId,
 	normalizeThreadMessageDto,
 	normalizeThreadSummaryFields,
 	validateThreadPayload,
@@ -84,7 +84,7 @@ export function createThreadService(dependencies: {
 		}
 
 		const threadId: string = threadPayload.id;
-		if (!isThreadId(threadId)) {
+		if (!isGmailId(threadId)) {
 			return {
 				status: 400,
 				body: {humanErrorMessage: 'invalid threadId'},
@@ -128,16 +128,24 @@ export function createThreadService(dependencies: {
 	}
 
 	/**
-	 * Every cached thread as a mailbox holds it, with its hide-until. A thread
-	 * that can't be processed is logged and left out.
+	 * The raw facts that the thread list is derived from (see mailboxView), for
+	 * every cached thread. A thread that can't be processed is logged and left
+	 * out.
 	 */
-	async function readMailboxThreads({hideUntils, followUpBusinessDays}: {
+	async function getMailbox({
+		hideUntils,
+		bundles: bundleList,
+		groupingRules,
+		followUpBusinessDays = DEFAULT_FOLLOW_UP_BUSINESS_DAYS,
+	}: {
 		hideUntils: {get(thread: ThreadKey): HideUntil};
-		followUpBusinessDays: number;
-	}): Promise<Array<{thread: MailboxThread; hideUntil: HideUntil}>> {
+		bundles: readonly BundleDto[];
+		groupingRules: ReadonlyGroupingRulesConfig;
+		followUpBusinessDays?: number;
+	}): Promise<Mailbox> {
 		const summaries: readonly ThreadSummaryFields[] = await repository.listThreadSummaries();
 		const followUpState = followUps.read();
-		return summaries.flatMap((summary) => {
+		const entries = summaries.flatMap((summary): Array<{thread: MailboxThread; hideUntil: HideUntil}> => {
 			const {threadId, lastUpdated, lastReceived} = summary;
 			try {
 				const followUp = followUpOf({threadId, facts: summary.followUpFacts, state: followUpState, businessDays: followUpBusinessDays});
@@ -150,21 +158,6 @@ export function createThreadService(dependencies: {
 				return [];
 			}
 		});
-	}
-
-	/** The raw facts that the thread list is derived from (see mailboxView), for every cached thread. */
-	async function getMailbox({
-		hideUntils,
-		bundles: bundleList,
-		groupingRules,
-		followUpBusinessDays = DEFAULT_FOLLOW_UP_BUSINESS_DAYS,
-	}: {
-		hideUntils: {get(thread: ThreadKey): HideUntil};
-		bundles: readonly BundleDto[];
-		groupingRules: ReadonlyGroupingRulesConfig;
-		followUpBusinessDays?: number;
-	}): Promise<Mailbox> {
-		const entries = await readMailboxThreads({hideUntils, followUpBusinessDays});
 		return {
 			threads: entries.map(({thread}) => thread),
 			hideUntils: Object.fromEntries(entries.flatMap(({thread, hideUntil}) => (
@@ -190,9 +183,9 @@ export function createThreadService(dependencies: {
 		followUpBusinessDays?: number;
 		now?: number;
 	}): Promise<ThreadSummaryDto[]> {
-		const entries = await readMailboxThreads({hideUntils, followUpBusinessDays});
-		const hideUntilFor = hideUntilLookup(Object.fromEntries(entries.map(({thread, hideUntil}) => [thread.threadId, hideUntil])));
-		const threads = listedThreads(entries.map(({thread}) => thread), hideUntilFor, now);
+		// Which threads are listed doesn't depend on bundles or grouping rules.
+		const mailbox = await getMailbox({hideUntils, followUpBusinessDays, bundles: [], groupingRules: {rules: []}});
+		const threads = listedThreads(mailbox.threads, hideUntilLookup(mailbox.hideUntils), now);
 		return threads.toSorted(hideUntils.comparator(now)).slice(0, limit);
 	}
 

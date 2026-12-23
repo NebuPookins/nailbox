@@ -9,8 +9,8 @@ export function isBundleId(value: unknown): value is string {
 	return typeof value === 'string' && BUNDLE_ID_PATTERN.test(value);
 }
 
-/** A new id from a source of random bytes, e.g. crypto.getRandomValues. */
-export function newBundleId(fillRandom: (bytes: Uint8Array<ArrayBuffer>) => Uint8Array): string {
-	const bytes = fillRandom(new Uint8Array(BUNDLE_ID_BYTES));
+/** A new random id. */
+export function newBundleId(): string {
+	const bytes = globalThis.crypto.getRandomValues(new Uint8Array(BUNDLE_ID_BYTES));
 	return 'bnd_' + Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
 }

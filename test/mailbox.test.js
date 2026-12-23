@@ -2,10 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { mailboxView, mailboxWindow } from '../src/shared/mailbox.js';
-
-const HOUR = 60 * 60 * 1000;
-const DAY = 24 * HOUR;
-const NOW = 500_000 * HOUR + 1234;
+import { DAY, HOUR, NOW, thread } from './support/mailbox_fixtures.js';
 
 /** mulberry32: a small seeded generator, so a failing mailbox can be rebuilt. */
 function randomFrom(seed) {
@@ -18,23 +15,6 @@ function randomFrom(seed) {
 	};
 	const below = (limit) => Math.floor(next() * limit);
 	return { below, chance: (probability) => next() < probability, pick: (values) => values[below(values.length)] };
-}
-
-function thread(threadId, overrides = {}) {
-	return {
-		threadId,
-		senders: [{ name: 'Someone', email: 'someone@example.com' }],
-		receivers: [],
-		lastUpdated: NOW - HOUR,
-		subject: 'Hello',
-		snippet: null,
-		messageIds: [`m${threadId}`],
-		labelIds: ['INBOX'],
-		totalTimeToReadSeconds: 10,
-		recentMessageReadTimeSeconds: 5,
-		followUp: { kind: 'untracked' },
-		...overrides,
-	};
 }
 
 function rule(name, priority, sortType, type, value) {

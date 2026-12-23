@@ -9,7 +9,6 @@ interface ThreadActionController {
 	markThreadAsSpam(threadId: string, seen: SeenThread | null): Promise<unknown>;
 	markNoReplyNeeded(payload: NoReplyNeededPayload): Promise<unknown>;
 	archiveBundle(bundleId: string): Promise<unknown>;
-	deleteBundle(bundleId: string): Promise<unknown>;
 }
 
 interface ThreadViewerController {
@@ -76,14 +75,6 @@ export function createThreadListController({
 		async archiveBundle(bundleId: string) {
 			try {
 				await threadActionController.archiveBundle(bundleId);
-			} catch (error) {
-				reportError(error);
-			}
-		},
-
-		async ungroup(bundleId: string) {
-			try {
-				await threadActionController.deleteBundle(bundleId);
 			} catch (error) {
 				reportError(error);
 			}

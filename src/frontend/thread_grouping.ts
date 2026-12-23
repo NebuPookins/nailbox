@@ -1,5 +1,5 @@
 import type { ConditionType } from '../shared/types/grouping_rules.js';
-import type { PersonDto, ThreadGroupDto } from '../shared/types/thread.js';
+import type { PersonDto } from '../shared/types/thread.js';
 
 export const CONDITION_TYPE_CONTAINS_LABELS: Record<ConditionType, string> = {
 	sender_name: 'Sender name contains',
@@ -28,6 +28,3 @@ export interface SetStarredPayload {
 	threadId: string;
 	starred: boolean;
 }
-
-/** The parts of a ThreadGroupDto that the thread list shows. */
-export type ThreadListGroup = Pick<ThreadGroupDto, 'label' | 'items'>;

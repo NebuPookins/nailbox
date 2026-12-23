@@ -1,7 +1,7 @@
 import type { ThreadRowItem } from '../shared/types/thread.js';
 
 interface Label { id: string; name?: string; type?: string; }
-interface ThreadData { labelIds?: string[]; }
+interface ThreadData { labelIds?: readonly string[]; }
 
 export function formatReadTime(totalSeconds: number): string {
 	if (typeof totalSeconds !== 'number' || totalSeconds < 0) {

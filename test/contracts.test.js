@@ -12,7 +12,7 @@ import {
 	normalizeHideUntilDto,
 	normalizeRfc2822RequestDto,
 	normalizeThreadMessageDto,
-	normalizeThreadSummaryDto,
+	normalizeThreadSummaryFields,
 	validateThreadPayload,
 } from '../src/server/validation/contracts.js';
 
@@ -96,46 +96,29 @@ test('normalizeRfc2822RequestDto rejects blank required fields', () => {
 	}, (error) => error.code === 'INVALID_CONTRACT');
 });
 
-test('normalizeThreadSummaryDto validates response shape', () => {
-	const summary = normalizeThreadSummaryDto({
-		threadId: 't1',
-		senders: [{name: 'Alice', email: 'alice@example.com'}],
-		receivers: [{name: 'Bob', email: 'bob@example.com'}],
-		lastUpdated: 1, lastReceived: 1,
-		subject: 'Hi',
-		snippet: null,
-		messageIds: ['m1'],
-		labelIds: ['INBOX'],
-		visibility: 'updated',
-		isWhenIHaveTime: false,
-		totalTimeToReadSeconds: 30,
-		recentMessageReadTimeSeconds: 15,
-		awaitingReply: false,
-	});
+const SUMMARY = {
+	threadId: 't1',
+	senders: [{name: 'Alice', email: 'alice@example.com'}],
+	receivers: [{name: 'Bob', email: 'bob@example.com'}],
+	lastUpdated: 1, lastReceived: 1,
+	subject: 'Hi',
+	snippet: null,
+	messageIds: ['m1'],
+	labelIds: ['INBOX'],
+	totalTimeToReadSeconds: 30,
+	recentMessageReadTimeSeconds: 15,
+};
 
-	assert.equal(summary.threadId, 't1');
-	assert.equal(summary.receivers[0].email, 'bob@example.com');
+test('normalizeThreadSummaryFields validates the summary shape', () => {
+	assert.deepEqual(normalizeThreadSummaryFields(SUMMARY), SUMMARY);
 });
 
-test('normalizeThreadSummaryDto marks a thread starred when it has the STARRED label', () => {
-	const summaryWithLabels = (labelIds) => normalizeThreadSummaryDto({
-		threadId: 't1',
-		senders: [],
-		receivers: [],
-		lastUpdated: 1, lastReceived: 1,
-		subject: 'Hi',
-		snippet: null,
-		messageIds: ['m1'],
-		labelIds,
-		visibility: 'updated',
-		isWhenIHaveTime: false,
-		totalTimeToReadSeconds: 30,
-		recentMessageReadTimeSeconds: 15,
-		awaitingReply: false,
-	});
-
-	assert.equal(summaryWithLabels(['INBOX', 'STARRED']).starred, true);
-	assert.equal(summaryWithLabels(['INBOX']).starred, false);
+test('normalizeThreadSummaryFields rejects a missing or mistyped field', () => {
+	for (const field of Object.keys(SUMMARY)) {
+		for (const bad of [undefined, true]) {
+			assert.throws(() => normalizeThreadSummaryFields({...SUMMARY, [field]: bad}), (error) => error.code === 'INVALID_CONTRACT', `${field}=${bad}`);
+		}
+	}
 });
 
 test('normalizeThreadMessageDto validates attachment shape', () => {

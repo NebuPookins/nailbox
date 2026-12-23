@@ -2,7 +2,7 @@ import util from 'util';
 
 import type {Application, Request, Response} from 'express';
 
-import {settleThreadAfterLeavingInbox} from '../services/inbox_removal.js';
+import {gmailModifyFor, settleThreadAfterLeavingInbox} from '../services/inbox_removal.js';
 import {checkSeenThread, refreshRefusedThread} from '../services/unseen_refusal.js';
 import {isBundleId} from '../../shared/bundle_id.js';
 import {isInInbox} from '../../shared/labels.js';
@@ -277,13 +277,19 @@ export default function registerBundleRoutes(app: Application, dependencies: any
 			const hideUntil = normalizeHideUntilDto(req.body);
 			const seenThroughByThreadId = normalizeBundleSeenThroughDto(req.body);
 			await Promise.all(bundle.threadIds.map((threadId: string) => {
+				const seenThrough = seenThroughByThreadId.get(threadId);
+				if (seenThrough === undefined) {
+					// Hiding it could bury a message the user hasn't seen.
+					logger.info(`Not hiding thread ${threadId} (bundle ${bundleId}): the client didn't say how far the user had seen.`);
+					return Promise.resolve();
+				}
 				switch (hideUntil.type) {
 					case 'timestamp':
 						logger.info(`Hiding thread ${threadId} (bundle ${bundleId}) until timestamp ${hideUntil.value}.`);
-						return hideUntils.hideUntilTimestamp(threadId, hideUntil.value, seenThroughByThreadId.get(threadId));
+						return hideUntils.hideUntilTimestamp(threadId, hideUntil.value, seenThrough);
 					case 'when-i-have-time':
 						logger.info(`Hiding thread ${threadId} (bundle ${bundleId}) until I have time.`);
-						return hideUntils.hideUntilIHaveTime(threadId, seenThroughByThreadId.get(threadId));
+						return hideUntils.hideUntilIHaveTime(threadId, seenThrough);
 					default:
 						return Promise.resolve();
 				}
@@ -311,10 +317,7 @@ export default function registerBundleRoutes(app: Application, dependencies: any
 			}
 			const {labelId} = normalizeGmailMoveThreadDto(req.body);
 			const {seenByThreadId} = normalizeBundleSeenMessageIdsDto(req.body);
-			await removeBundleMembersFromInbox(res, bundle, `Labeling with label ${labelId}`, {
-				removeLabelIds: ['INBOX', 'UNREAD'],
-				addLabelIds: [labelId],
-			}, seenByThreadId);
+			await removeBundleMembersFromInbox(res, bundle, `Labeling with label ${labelId}`, gmailModifyFor({kind: 'label', labelId}), seenByThreadId);
 		} catch (error) {
 			const err = error as Error & {code?: string};
 			if (err.code === 'INVALID_CONTRACT') {
@@ -335,7 +338,7 @@ export default function registerBundleRoutes(app: Application, dependencies: any
 				return;
 			}
 			const {seenByThreadId} = normalizeBundleSeenMessageIdsDto(req.body);
-			await removeBundleMembersFromInbox(res, bundle, 'Archiving', {removeLabelIds: ['INBOX']}, seenByThreadId);
+			await removeBundleMembersFromInbox(res, bundle, 'Archiving', gmailModifyFor({kind: 'archive'}), seenByThreadId);
 		} catch (error) {
 			const err = error as Error & {code?: string};
 			if (err.code === 'INVALID_CONTRACT') {

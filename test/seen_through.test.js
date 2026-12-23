@@ -2,44 +2,28 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { BundleData } from '../models/bundle.js';
-import { HideUntilData } from '../models/hide_until.js';
 import registerBundleRoutes from '../src/server/routes/bundle_routes.js';
 import registerThreadRoutes from '../src/server/routes/thread_routes.js';
 import { isUpdatedSince, visibilityOf } from '../src/shared/hide_until.js';
-
-/** Hide-untils that are never written to disk. */
-function inMemoryHideUntils(records = {}) {
-	const hideUntils = new HideUntilData(records);
-	hideUntils.save = async () => {};
-	return hideUntils;
-}
+import { fakeRoutes, threadRoute } from './support/fake_routes.js';
+import { inMemoryBundles, inMemoryHideUntils } from './support/in_memory_stores.js';
 
 function hideRoutes() {
-	const routes = [];
-	const register = (path, handler) => routes.push({ path: String(path), handler });
-	const app = { get() {}, post() {}, delete() {}, put: register };
-	const bundles = new BundleData({ g: { bundleId: 'g', threadIds: ['a', 'b'], createdAt: 1 } });
+	const routes = fakeRoutes();
+	const bundles = inMemoryBundles({ g: { bundleId: 'g', threadIds: ['a', 'b'], createdAt: 1 } });
 	const hideUntils = inMemoryHideUntils();
 	const dependencies = { bundles, hideUntils, logger: { error() {}, info() {} } };
-	registerThreadRoutes(app, dependencies);
-	registerBundleRoutes({ ...app, post() {} }, dependencies);
+	registerThreadRoutes(routes.app, dependencies);
+	registerBundleRoutes(routes.app, dependencies);
 	return {
 		hideUntils,
 		async put(matches, request) {
-			const res = {
-				statusCode: null,
-				status(code) { this.statusCode = code; return this; },
-				send() { return this; },
-				sendStatus(code) { this.statusCode = code; return this; },
-			};
-			await routes.find((route) => matches(route.path)).handler(request, res);
-			return res.statusCode;
+			return (await routes.call('PUT', matches, request)).statusCode;
 		},
 	};
 }
 
-const hideThread = (server, body) => server.put((path) => path.endsWith('\\/hideUntil$/'), { params: ['a'], body });
+const hideThread = (server, body) => server.put(threadRoute('hideUntil'), { params: ['a'], body });
 const hideBundle = (server, body) => server.put((path) => path === '/api/bundles/:bundleId/hideUntil', { params: { bundleId: 'g' }, body });
 
 const get = (hideUntils, threadId) => hideUntils.get({ threadId, lastUpdated: 0, lastReceived: null });
@@ -87,8 +71,15 @@ test('hiding a bundle records how far the user had seen into each member', async
 
 	assert.equal(isUpdatedSince(get(server.hideUntils, 'a'), received(1001)), true);
 	assert.equal(isUpdatedSince(get(server.hideUntils, 'a'), received(1000)), false);
-	// Not said for "b", so as of the hide.
-	assert.equal(isUpdatedSince(get(server.hideUntils, 'b'), received(1001)), false);
+	// Not said for "b", which may hold something unseen.
+	assert.equal(get(server.hideUntils, 'b').type, 'none');
+});
+
+test('hiding a bundle without saying what the user had seen is rejected', async () => {
+	const server = hideRoutes();
+
+	assert.equal(await hideBundle(server, { type: 'when-i-have-time' }), 400);
+	assert.equal(get(server.hideUntils, 'a').type, 'none');
 });
 
 test('a malformed seenThrough is rejected', async () => {

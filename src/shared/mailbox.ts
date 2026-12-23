@@ -70,10 +70,6 @@ export function listedThreads(threads: readonly MailboxThread[], hideUntilFor: H
 		return [{
 			...thread,
 			type: 'thread',
-			senders: [...thread.senders],
-			receivers: [...thread.receivers],
-			messageIds: [...thread.messageIds],
-			labelIds: [...thread.labelIds],
 			visibility,
 			isWhenIHaveTime: isWhenIHaveTime(hideUntil),
 			awaitingReply: status.kind === 'raised',
@@ -94,7 +90,7 @@ export function threadListViewOf(mailbox: Mailbox, now: number, maxItemsPerGroup
 	const threads = listedThreads(mailbox.threads, hideUntilFor, now);
 	const groups = groupThreads(
 		threads,
-		mailbox.bundles.map((bundle) => ({...bundle, threadIds: [...bundle.threadIds]})),
+		mailbox.bundles,
 		mailbox.groupingRules,
 		hideUntilComparator(hideUntilFor, now),
 		maxItemsPerGroup,
@@ -135,10 +131,10 @@ export function mailboxWindow(
 	const later = now + lookaheadMs;
 	const hideUntilFor = hideUntilLookup(mailbox.hideUntils);
 
-	const topThreadIds = mailboxView(mailbox, now, itemsPerGroup)
+	const {groups, listedThreadIds: listedNow} = threadListViewOf(mailbox, now, itemsPerGroup);
+	const topThreadIds = groups
 		.flatMap((group) => group.items)
 		.flatMap((item) => (item.type === 'bundle' ? item.threadIds : [item.threadId]));
-	const listedNow = new Set(listedThreads(mailbox.threads, hideUntilFor, now).map((thread) => thread.threadId));
 	const startingToShow = listedThreads(mailbox.threads, hideUntilFor, later)
 		.map((thread) => thread.threadId)
 		.filter((threadId) => !listedNow.has(threadId));

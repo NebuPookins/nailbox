@@ -572,3 +572,129 @@ test('a bundle Undo that fails part way keeps only the threads it restored', asy
 	assert.deepEqual(shown(), ['abc123', 'inbox1', 'sent1', 't1']);
 	assert.deepEqual(events.at(-1), { type: 'error', message: 'Undo failed for thread t2.', action: null });
 });
+
+/** A controller over the loaded list, whose API answers as `appApi` says; records each refetch it asks for. */
+function createController(appApi) {
+	const list = createThreadList();
+	const { events, messengerGetter } = createMessengerGetter();
+	const refetches = [];
+	const controller = createThreadActionController({
+		appApi,
+		messengerGetter,
+		threadList: list.threadList,
+		refreshThreadList: () => refetches.push(list.shown()),
+	});
+	return { ...list, controller, events, refetches };
+}
+
+const OK = { ok: true, value: null };
+const failure = (message) => ({ ok: false, error: new Error(message) });
+
+test('setStarred stars or unstars, refetches and says so', async () => {
+	const calls = [];
+	const { controller, threadList, events, refetches } = createController({
+		async starThread(threadId) { calls.push(['star', threadId]); return OK; },
+		async unstarThread(threadId) { calls.push(['unstar', threadId]); return OK; },
+	});
+	const isStarred = () => threadList.mailbox().threads.find((one) => one.threadId === 'abc123').labelIds.includes('STARRED');
+
+	await controller.setStarred({ threadId: 'abc123', starred: true });
+	assert.equal(isStarred(), true);
+	await controller.setStarred({ threadId: 'abc123', starred: false });
+	assert.equal(isStarred(), false);
+
+	assert.deepEqual(calls, [['star', 'abc123'], ['unstar', 'abc123']]);
+	assert.equal(refetches.length, 2);
+	assert.deepEqual(stripActions(events), [
+		{ type: 'info', message: 'Starring thread abc123...' },
+		{ type: 'success', message: 'Thread starred.' },
+		{ type: 'info', message: 'Unstarring thread abc123...' },
+		{ type: 'success', message: 'Thread unstarred.' },
+	]);
+});
+
+test('setStarred reports a failure on its own announcement, without refetching', async () => {
+	const { controller, events, refetches } = createController({ async starThread() { return failure(''); } });
+
+	const result = await controller.setStarred({ threadId: 'abc123', starred: true });
+
+	assert.equal(result.ok, false);
+	assert.deepEqual(refetches, []);
+	assert.deepEqual(stripActions(events), [
+		{ type: 'info', message: 'Starring thread abc123...' },
+		{ type: 'error', message: 'Failed to star thread.' },
+	]);
+});
+
+test('createBundle bundles the threads under a new id and refetches', async () => {
+	const created = [];
+	const { controller, shown, events, refetches } = createController({
+		async createBundle(bundleId, threadIds) { created.push({ bundleId, threadIds }); return OK; },
+	});
+
+	await controller.createBundle(['abc123', 'inbox1']);
+
+	assert.deepEqual(created.map((one) => one.threadIds), [['abc123', 'inbox1']]);
+	assert.deepEqual(shown(), ['bundle-1', created[0].bundleId, 'sent1'].toSorted());
+	assert.equal(refetches.length, 1);
+	assert.deepEqual(events, []);
+});
+
+test('editBundle changes the members and refetches', async () => {
+	const edits = [];
+	const { controller, threadList, events, refetches } = createController({
+		async updateBundle(...args) { edits.push(args); return OK; },
+	});
+
+	await controller.editBundle('bundle-1', ['t1', 't2', 'abc123'], []);
+
+	assert.deepEqual(edits, [['bundle-1', ['t1', 't2', 'abc123'], []]]);
+	assert.deepEqual(threadList.mailbox().bundles.map((one) => one.threadIds), [['t1', 't2', 'abc123']]);
+	assert.equal(refetches.length, 1);
+	assert.deepEqual(events, []);
+});
+
+test('a failed bundle create or edit is reported, and changes nothing', async (t) => {
+	t.mock.method(console, 'error', () => {});
+	const { controller, shown, events, refetches } = createController({
+		async createBundle() { return failure('Already in a bundle.'); },
+		async updateBundle() { throw new Error('Failed to fetch'); },
+	});
+
+	await controller.createBundle(['abc123', 'inbox1']);
+	await controller.editBundle('bundle-1', ['t1', 'abc123'], []);
+
+	assert.deepEqual(shown(), ALL_ROWS);
+	assert.deepEqual(refetches, []);
+	assert.deepEqual(events, [
+		{ type: 'error', message: 'Already in a bundle.' },
+		{ type: 'error', message: 'Failed to fetch' },
+	]);
+});
+
+test('ungroupBundle dissolves the bundle, refetches and says so', async () => {
+	const deleted = [];
+	const { controller, shown, events, refetches } = createController({
+		async deleteBundle(bundleId) { deleted.push(bundleId); return OK; },
+	});
+
+	await controller.ungroupBundle('bundle-1');
+
+	assert.deepEqual(deleted, ['bundle-1']);
+	assert.deepEqual(shown(), ['abc123', 'inbox1', 'sent1', 't1', 't2']);
+	assert.equal(refetches.length, 1);
+	assert.deepEqual(events, [
+		{ type: 'info', message: 'Ungrouping bundle bundle-1...' },
+		{ type: 'success', message: 'Bundle ungrouped.', action: null },
+	]);
+});
+
+test('a failed ungroup keeps the bundle and reports it on its own announcement', async () => {
+	const { controller, shown, events, refetches } = createController({ async deleteBundle() { return failure(''); } });
+
+	await controller.ungroupBundle('bundle-1');
+
+	assert.deepEqual(shown(), ALL_ROWS);
+	assert.deepEqual(refetches, []);
+	assert.deepEqual(stripActions(events).at(-1), { type: 'error', message: 'Failed to ungroup bundle.' });
+});

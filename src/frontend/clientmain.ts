@@ -16,7 +16,6 @@ import type { GroupingRulesConfig } from '../shared/types/grouping_rules.js';
 import { createThreadListStore } from './thread_list_store.js';
 import type { ThreadListView } from '../shared/mailbox.js';
 import type { SeenThread } from './seen_thread.js';
-import { newBundleId } from '../shared/bundle_id.js';
 import type { Result, ThreadDataResponse } from './api.js';
 import type { LabelResponse, HideUntilValue, AppApi } from './api.js';
 
@@ -188,10 +187,10 @@ function renderSetupNeededState(message?: string): void {
 		});
 	}
 
-	function renderThreadList(view: ThreadListView, pendingStarThreadIds: ReadonlySet<string>): void {
+	function renderThreadList(view: ThreadListView, pendingStarThreadIds: ReadonlySet<string>, animateRemovals: boolean): void {
 		var islandState = islands.ensureThreadListIsland();
 		if (islandState) {
-			islandState.instance.setView(view, pendingStarThreadIds);
+			islandState.instance.setView(view, pendingStarThreadIds, animateRemovals);
 		}
 		authShellIsland.showThreadListState(view.groups.length === 0);
 	}
@@ -205,7 +204,10 @@ function renderSetupNeededState(message?: string): void {
 		const requestedAt = threadList.snapshotRequested();
 		const result = await appApi.loadMailbox();
 		if (!result.ok) {
-			authShellIsland.setError();
+			// With a list already on screen, the message below is enough.
+			if (threadList.mailbox() === null) {
+				authShellIsland.setError();
+			}
 			console.error('Failed to load threads from the server', result.error);
 			updateMessenger.update({
 				type: 'error',
@@ -277,7 +279,7 @@ function renderSetupNeededState(message?: string): void {
 		laterPicker.querySelector('.modal-title')!.textContent = subject || '';
 		islandState.instance.open({
 			onHideThread: async function(selectedThreadId: string, hideUntil: HideUntilValue) {
-				await threadActionController.hideThread(selectedThreadId, hideUntil, seen?.lastUpdated ?? null);
+				await threadActionController.hideThread(selectedThreadId, hideUntil, seen);
 			},
 			threadId: threadId
 		});
@@ -362,6 +364,7 @@ function renderSetupNeededState(message?: string): void {
 		appApi: appApi,
 		messengerGetter: messengerGetter,
 		threadList: threadList,
+		refreshThreadList: refreshThreadList,
 	});
 	var islands = createIslandManager({
 		frontendApi: frontendApi,
@@ -392,40 +395,9 @@ function renderSetupNeededState(message?: string): void {
 		onOpenLaterPickerForThread: function(threadSummary) { threadListController.openLaterPicker(threadSummary); },
 		onOpenLabelPickerForThread: function(threadSummary) { threadListController.openLabelPicker(threadSummary); },
 		onOpenThread: function(threadSummary) { threadListController.openThread(threadSummary); },
-		onSetStarred: async function({ threadId, starred }) {
-			var updateMsg = messengerGetter().info((starred ? 'Starring' : 'Unstarring') + ' thread ' + threadId + '...');
-			const result = await threadList.run([{ type: 'set-starred', threadId, starred }], function() { return starred ? appApi.starThread(threadId) : appApi.unstarThread(threadId); });
-			if (!result.ok) {
-				updateMsg.update({ type: 'error', message: result.error.message || ('Failed to ' + (starred ? 'star' : 'unstar') + ' thread.') });
-				return;
-			}
-			// The server only broadcasts when the cached copy changed, so refresh regardless.
-			refreshThreadList();
-			updateMsg.update({ type: 'success', message: starred ? 'Thread starred.' : 'Thread unstarred.' });
-		},
-		onCreateBundle: async function(threadIds: string[]) {
-			const bundleId = newBundleId(function(bytes) { return crypto.getRandomValues(bytes); });
-			const result = await threadList.run(
-				[{ type: 'create-bundle', bundle: { bundleId, threadIds, createdAt: Date.now() } }],
-				function() { return appApi.createBundle(bundleId, threadIds); },
-			);
-			if (!result.ok) {
-				messengerGetter().error(result.error.message);
-				return;
-			}
-			refreshThreadList();
-		},
-		onEditBundle: async function(bundleId: string, threadIds: string[], mergeBundleIds: string[]) {
-			const result = await threadList.run(
-				[{ type: 'update-bundle', bundleId, threadIds, mergeBundleIds }],
-				function() { return appApi.updateBundle(bundleId, threadIds, mergeBundleIds); },
-			);
-			if (!result.ok) {
-				messengerGetter().error(result.error.message);
-				return;
-			}
-			refreshThreadList();
-		},
+		onSetStarred: threadActionController.setStarred,
+		onCreateBundle: threadActionController.createBundle,
+		onEditBundle: threadActionController.editBundle,
 		onArchiveBundle: function(bundleId: string) { threadListController.archiveBundle(bundleId); },
 		onGroupingRulesSaved: loadGroupingRules,
 		onOpenLaterPickerForBundle: function(bundleSummary) { showLaterPickerForBundle(bundleSummary.bundleId); },
@@ -442,19 +414,7 @@ function renderSetupNeededState(message?: string): void {
 			debugIslandState.instance.open(item, groupingRulesCache);
 		},
 		onAddSenderRule: openSenderRulePicker,
-		onUngroup: async function(bundleId: string) {
-			var updateMsg = messengerGetter().info('Ungrouping bundle ' + bundleId + '...');
-			const result = await threadList.run([{ type: 'delete-bundle', bundleId }], function() { return appApi.deleteBundle(bundleId); });
-			if (!result.ok) {
-				updateMsg.update({ type: 'error', message: result.error.message || 'Failed to ungroup bundle.' });
-				return;
-			}
-			refreshThreadList();
-			updateMsg.update({
-				type: 'success',
-				message: 'Bundle ungrouped.'
-			});
-		},
+		onUngroup: threadActionController.ungroupBundle,
 	});
 	var authShellIsland = frontendApi.mountAuthShellIsland({
 		statusContainer: authShellStatusRoot,
@@ -664,9 +624,29 @@ function renderSetupNeededState(message?: string): void {
 	// Snoozed threads reappear and reminders are raised as time passes. A new
 	// hour also reshuffles all the "when I have time" threads, of which the
 	// mailbox holds only this hour's top ones.
+	// Until that hour's mailbox arrives this retries every minute, e.g. while a
+	// phone gets back online, so only the first failure in a row is announced.
+	let hourlyRefreshFailed = false;
+	const hourlyRefreshHandle: MsgHandle = {
+		update: function({ type, message }) {
+			if (type === 'error') {
+				console.error('Hourly thread list refresh failed', message);
+				if (!hourlyRefreshFailed) {
+					messengerGetter().error(message);
+				}
+				hourlyRefreshFailed = true;
+			} else if (type === 'success') {
+				hourlyRefreshFailed = false;
+			}
+			return hourlyRefreshHandle;
+		},
+	};
 	function onTimePassed(): void {
-		if (threadList.tick() && authStatus.connected) {
-			refreshThreadList();
+		if (threadList.tick() && authStatus.connected && !threadRefreshInFlight) {
+			refreshThreadsFromServerCoalesced(hourlyRefreshHandle).catch(function(error: unknown) {
+				console.error('Hourly thread list refresh threw', error);
+				messengerGetter().error(error instanceof Error ? error.message : String(error));
+			});
 		}
 	}
 	setInterval(onTimePassed, TIME_TICK_MS);

@@ -415,10 +415,10 @@ export function createAppApi() {
 					: {ok: false, error: new Error(parseResult.error.message)};
 			});
 		},
-		/** seenThrough is the thread's lastUpdated as the user saw it, or null if unknown. */
-		hideThread(threadId: string, hideUntil: HideUntilValue, seenThrough: number | null): Promise<Result<JsonValue>> {
+		/** seenThrough is the thread's lastUpdated as the user saw it. */
+		hideThread(threadId: string, hideUntil: HideUntilValue, seenThrough: number): Promise<Result<JsonValue>> {
 			return request(`/api/threads/${threadId}/hideUntil`, {
-				body: JSON.stringify(seenThrough === null ? hideUntil : {...hideUntil, seenThrough}),
+				body: JSON.stringify({...hideUntil, seenThrough}),
 				method: 'PUT',
 			});
 		},

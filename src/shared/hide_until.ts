@@ -145,10 +145,19 @@ function compareThreadIds(threadIdA: string, threadIdB: string): number {
 
 /** A well-mixed 32-bit hash: FNV-1a, then MurmurHash3's finalizer so similar inputs land far apart. */
 function hashOf(text: string): number {
-	const fnv = Array.from(text).reduce((hash, char) => Math.imul(hash ^ char.charCodeAt(0), 0x01000193), 0x811c9dc5);
+	// A loop, as this runs for every thread on every sort.
+	let fnv = 0x811c9dc5;
+	for (let index = 0; index < text.length; index += 1) {
+		fnv = Math.imul(fnv ^ text.charCodeAt(index), 0x01000193);
+	}
 	const first = Math.imul(fnv ^ (fnv >>> 16), 0x85ebca6b);
 	const second = Math.imul(first ^ (first >>> 13), 0xc2b2ae35);
 	return (second ^ (second >>> 16)) >>> 0;
+}
+
+/** Which shuffle of the "when I have time" threads is in force: the hour since the epoch. */
+export function shuffleHourOf(now: number): number {
+	return Math.floor(now / SHUFFLE_PERIOD);
 }
 
 /**
@@ -160,10 +169,22 @@ function hashOf(text: string): number {
  * order depends only on (threadId, hour since the epoch), so re-sorting, on
  * the server or in the browser, never makes rows jump.
  */
-function compareShuffled(threadIdA: string, threadIdB: string, now: number): number {
-	const hour = Math.floor(now / SHUFFLE_PERIOD);
-	const byHash = hashOf(`${hour}:${threadIdA}`) - hashOf(`${hour}:${threadIdB}`);
-	return Math.sign(byHash) || compareThreadIds(threadIdA, threadIdB);
+function shuffledComparator(now: number): (threadIdA: string, threadIdB: string) => number {
+	const hour = shuffleHourOf(now);
+	// The hour is fixed here, so each thread is hashed once however often it is compared.
+	const hashes = new Map<string, number>();
+	const shuffleHashOf = (threadId: string): number => {
+		const known = hashes.get(threadId);
+		if (known !== undefined) {
+			return known;
+		}
+		const hash = hashOf(`${hour}:${threadId}`);
+		hashes.set(threadId, hash);
+		return hash;
+	};
+	return (threadIdA, threadIdB) => (
+		Math.sign(shuffleHashOf(threadIdA) - shuffleHashOf(threadIdB)) || compareThreadIds(threadIdA, threadIdB)
+	);
 }
 
 const SECTION_ORDER: Record<HideUntil['type'], number> = {
@@ -185,7 +206,7 @@ const SECTION_ORDER: Record<HideUntil['type'], number> = {
  * hidden is up to the caller.
  *
  * Finally, threads that were hidden "until I have time" (and not updated
- * since), in an order that is reshuffled every hour (see compareShuffled).
+ * since), in an order that is reshuffled every hour (see shuffledComparator).
  *
  * Within each section, starred threads come before unstarred ones, and the
  * section's own order applies among each.
@@ -200,6 +221,7 @@ export function hideUntilComparator(
 		const hideUntil = hideUntilFor(thread);
 		return isUpdatedSince(hideUntil, thread) ? NEVER_HIDDEN : hideUntil;
 	};
+	const compareShuffled = shuffledComparator(now);
 
 	return (a, b) => {
 		const hideA = sortingHideUntilFor(a);
@@ -217,7 +239,7 @@ export function hideUntilComparator(
 					|| (hideB.type === 'timestamp' ? Math.sign(hideA.hiddenOn - hideB.hiddenOn) : 0)
 					|| compareThreadIds(a.threadId, b.threadId);
 			case 'when-i-have-time':
-				return starredFirst(a, b) || compareShuffled(a.threadId, b.threadId, now);
+				return starredFirst(a, b) || compareShuffled(a.threadId, b.threadId);
 		}
 	};
 }

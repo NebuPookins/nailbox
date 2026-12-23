@@ -1,5 +1,4 @@
-import type { ThreadRowItem } from '../shared/types/thread.js';
-import type { ThreadListGroup } from './thread_grouping.js';
+import type { ThreadGroupDto, ThreadRowItem } from '../shared/types/thread.js';
 
 /** A row that left the latest groups and is still playing its removal animation. */
 export interface AnimatingRow {
@@ -35,8 +34,8 @@ function threadIdsOf(items: readonly ThreadRowItem[]): Set<string> {
  * nor any of its member threads is present, so a bundle that shrinks or dissolves is not "removed".
  */
 export function goneItems(
-	previous: readonly ThreadListGroup[],
-	latest: readonly ThreadListGroup[],
+	previous: readonly ThreadGroupDto[],
+	latest: readonly ThreadGroupDto[],
 	listedThreadIds: ReadonlySet<string>,
 ): Omit<AnimatingRow, 'token'>[] {
 	const latestItems = latest.flatMap(function(group) { return group.items; });
@@ -64,13 +63,13 @@ export function goneItems(
  * present in the latest groups are not duplicated.
  */
 export function groupsWithAnimatingRows(
-	latest: readonly ThreadListGroup[],
+	latest: readonly ThreadGroupDto[],
 	animatingRows: ReadonlyMap<string, AnimatingRow>,
-): ThreadListGroup[] {
+): ThreadGroupDto[] {
 	const presentKeys = new Set(latest.flatMap(function(group) { return group.items.map(itemKey); }));
 	return [...animatingRows.values()]
 		.filter(function(row) { return !presentKeys.has(itemKey(row.item)); })
-		.reduce<ThreadListGroup[]>(function(groups, row) {
+		.reduce<ThreadGroupDto[]>(function(groups, row) {
 			const hasGroup = groups.some(function(group) { return group.label === row.groupLabel; });
 			const withGroup = hasGroup ? groups : [...groups, { label: row.groupLabel, items: [] }];
 			return withGroup.map(function(group) {

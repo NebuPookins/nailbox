@@ -16,18 +16,18 @@ const VISIBILITY_PRIORITY: Record<ThreadSummaryDto['visibility'], number> = {
  * The member a bundle stands in for: the most recently updated of those with
  * the most prominent visibility. memberThreads must not be empty.
  */
-function representativeMember(memberThreads: ThreadSummaryDto[]): ThreadSummaryDto {
+function representativeMember(memberThreads: readonly ThreadSummaryDto[]): ThreadSummaryDto {
 	return memberThreads.reduce((best, thread) => {
 		const priorityDifference = VISIBILITY_PRIORITY[thread.visibility] - VISIBILITY_PRIORITY[best.visibility];
 		return priorityDifference > 0 || (priorityDifference === 0 && thread.lastUpdated > best.lastUpdated) ? thread : best;
 	});
 }
 
-export function computeBundleVisibility(memberThreads: ThreadSummaryDto[]): ThreadSummaryDto['visibility'] {
+export function computeBundleVisibility(memberThreads: readonly ThreadSummaryDto[]): ThreadSummaryDto['visibility'] {
 	return representativeMember(memberThreads).visibility;
 }
 
-export function buildBundleSummary(bundle: BundleDto, memberThreads: ThreadSummaryDto[]): BundleSummaryDto {
+export function buildBundleSummary(bundle: BundleDto, memberThreads: readonly ThreadSummaryDto[]): BundleSummaryDto {
 	const allSenders = memberThreads.flatMap((t) => t.senders);
 	const seenEmails = new Set<string>();
 	const dedupedSenders = allSenders.filter((s) => {
@@ -112,8 +112,8 @@ function showsInUsualGroups(item: ThreadRowItem): boolean {
 }
 
 export function groupThreads(
-	threads: ThreadSummaryDto[],
-	bundles: BundleDto[] = [],
+	threads: readonly ThreadSummaryDto[],
+	bundles: readonly BundleDto[] = [],
 	groupingRules: ReadonlyGroupingRulesConfig,
 	hideUntilComparator: (a: ThreadSortInfo, b: ThreadSortInfo) => number,
 	maxItemsPerGroup: number = Infinity,
@@ -184,14 +184,7 @@ export function groupThreads(
 			? mostRelevantItems.sort((a, b) => starredFirst(a, b) || a.totalTimeToReadSeconds - b.totalTimeToReadSeconds)
 			: mostRelevantItems;
 
-		const threadItems = sortedItems.filter((item): item is ThreadSummaryDto => item.type !== 'bundle');
-
-		return {
-			label: group,
-			threads: threadItems,
-			items: sortedItems,
-			sortType,
-		};
+		return {label: group, items: sortedItems};
 	});
 
 	orderedGroupThreads.sort((groupA, groupB) => itemComparator(groupA.items[0], groupB.items[0]));

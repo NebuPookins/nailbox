@@ -7,7 +7,7 @@ import fileio from '../../../helpers/fileio.js';
 import {createKeyedSerializer} from '../../../helpers/keyed_serializer.js';
 import {mapWithConcurrency} from '../../../helpers/map_with_concurrency.js';
 import {summaryFieldsOf} from '../domain/thread_summary.js';
-import {isThreadId, validatePersistedThread} from '../validation/contracts.js';
+import {isGmailId, validatePersistedThread} from '../validation/contracts.js';
 import type {EvictThreadOutcome, PersistedThread, ThreadModelLike, ThreadRepository} from '../types/thread.js';
 import type {ThreadSummaryFields} from '../../shared/types/thread.js';
 
@@ -96,7 +96,7 @@ export function createThreadRepository(dependencies: {
 	async function listThreadIds(): Promise<string[]> {
 		// Skips anything that isn't a cached thread, e.g. in-flight temp files.
 		const filenames = await readdir(threadsDirectory);
-		return filenames.filter(isThreadId);
+		return filenames.filter(isGmailId);
 	}
 
 	async function listThreadSummaries(): Promise<readonly ThreadSummaryFields[]> {

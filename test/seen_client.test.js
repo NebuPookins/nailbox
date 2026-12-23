@@ -166,11 +166,11 @@ test('Label all says which members failed, and brings them back', async (t) => {
 
 test('a hidden thread shows again at once if the mailbox has something the user had not seen', async (t) => {
 	const app = client(t);
-	const seenThrough = app.controller.seenInList('a').lastUpdated;
+	const seen = app.controller.seenInList('a');
 
-	await app.controller.hideThread('a', { type: 'when-i-have-time' }, seenThrough - 1);
+	await app.controller.hideThread('a', { type: 'when-i-have-time' }, { ...seen, lastUpdated: seen.lastUpdated - 1 });
 
-	assert.equal(app.requests[0].body.seenThrough, seenThrough - 1);
+	assert.equal(app.requests[0].body.seenThrough, seen.lastUpdated - 1);
 	// Unseen, so listed as updated rather than as "when I have time".
 	const row = mailboxView(app.threadList.mailbox(), NOW, 10).flatMap((group) => group.items).find((item) => item.threadId === 'a');
 	assert.equal(row.visibility, 'updated');
@@ -179,9 +179,38 @@ test('a hidden thread shows again at once if the mailbox has something the user 
 test('a thread hidden until later stays hidden when nothing is new', async (t) => {
 	const app = client(t);
 
-	await app.controller.hideThread('a', { type: 'timestamp', value: NOW + HOUR }, app.controller.seenInList('a').lastUpdated);
+	await app.controller.hideThread('a', { type: 'timestamp', value: NOW + HOUR }, app.controller.seenInList('a'));
 	await app.controller.hideBundle('g', { type: 'timestamp', value: NOW + HOUR }, app.controller.seenInBundle('g'));
 
 	assert.deepEqual(app.shown(), []);
 	assert.deepEqual(app.requests[1].body.seenThroughByThreadId, { t1: NOW - HOUR, t2: NOW - HOUR, t3: NOW - HOUR });
+});
+
+test('nothing is hidden when it is unknown what the user saw', async (t) => {
+	t.mock.method(console, 'error', () => {});
+	const app = client(t);
+	const before = app.shown();
+
+	for (const hide of [
+		() => app.controller.hideThread('a', { type: 'when-i-have-time' }, null),
+		() => app.controller.hideBundle('g', { type: 'when-i-have-time' }, new Map()),
+	]) {
+		assert.equal((await hide()).ok, false);
+		assert.equal(app.last().type, 'error');
+	}
+
+	assert.deepEqual(app.requests, []);
+	assert.deepEqual(app.shown(), before);
+});
+
+test('hiding a bundle leaves a member the user has not seen where it is', async (t) => {
+	const app = client(t);
+	const seen = new Map([...app.controller.seenInBundle('g')].filter(([threadId]) => threadId !== 't3'));
+
+	await app.controller.hideBundle('g', { type: 'timestamp', value: NOW + HOUR }, seen);
+
+	assert.deepEqual(Object.keys(app.requests[0].body.seenThroughByThreadId), ['t1', 't2']);
+	const t3 = mailboxView(app.threadList.mailbox(), NOW, 10).flatMap((group) => group.items).find((item) => item.type === 'bundle');
+	assert.ok(t3.threadIds.includes('t3'));
+	assert.equal(app.threadList.mailbox().hideUntils.t3, undefined);
 });

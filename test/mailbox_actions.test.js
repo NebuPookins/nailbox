@@ -4,8 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { BundleData, removeThreadFromBundle } from '../models/bundle.js';
-import { HideUntilData } from '../models/hide_until.js';
+import { removeThreadFromBundle } from '../models/bundle.js';
 import { createThreadRepository } from '../src/server/repositories/thread_repository.js';
 import registerThreadActionRoutes from '../src/server/routes/thread_action_routes.js';
 import { createThreadService } from '../src/server/services/thread_service.js';
@@ -15,6 +14,8 @@ import { applyAction, bundleThreadIds, captureThreads, inboxBundleThreadIds } fr
 import { mailboxView } from '../src/shared/mailbox.js';
 import { Message } from '../models/message.js';
 import { Thread } from '../models/thread.js';
+import { fakeRoutes, threadRoute } from './support/fake_routes.js';
+import { inMemoryBundles, inMemoryHideUntils } from './support/in_memory_stores.js';
 import { bundle, DAY, HOUR, mailbox, NOW, rowIds, shape, thread } from './support/mailbox_fixtures.js';
 
 const archive = (...threadIds) => ({ type: 'leave-inbox', threadIds, to: { kind: 'archive' } });
@@ -81,10 +82,9 @@ test('threads leaving the inbox shrink their bundle and dissolve it below two me
 test('bundles change as they do on the server when threads leave', async () => {
 	const layout = { g: ['a', 'b', 'c', 'd'], h: ['e', 'f'], i: ['x', 'y'] };
 	for (const leaving of [['a'], ['a', 'b'], ['a', 'b', 'c'], ['a', 'b', 'c', 'd'], ['e'], ['a', 'e', 'z'], []]) {
-		const server = new BundleData(Object.fromEntries(Object.entries(layout).map(([id, threadIds]) => (
+		const server = inMemoryBundles(Object.fromEntries(Object.entries(layout).map(([id, threadIds]) => (
 			[id, { bundleId: id, threadIds: [...threadIds], createdAt: NOW - DAY }]
 		))));
-		server.save = async () => {};
 		for (const threadId of leaving) {
 			await removeThreadFromBundle(server, threadId);
 		}
@@ -129,7 +129,7 @@ test('restoring keeps a newer copy of the thread', () => {
 test('a hidden thread leaves the list until its time', () => {
 	const facts = mailbox(numbered(2));
 
-	const after = apply(facts, { type: 'hide', threadIds: ['t0'], hideUntil: { type: 'timestamp', value: NOW + HOUR, hiddenOn: NOW } });
+	const after = apply(facts, { type: 'hide', hideUntils: { t0: { type: 'timestamp', value: NOW + HOUR, hiddenOn: NOW } } });
 
 	assert.deepEqual(shownIds(after), ['t1']);
 	assert.deepEqual(shownIds(after, NOW + HOUR + 1).toSorted(), ['t0', 't1']);
@@ -137,12 +137,11 @@ test('a hidden thread leaves the list until its time', () => {
 
 test('hiding matches what the server records', async () => {
 	for (const hideUntil of [{ type: 'timestamp', value: NOW + DAY }, { type: 'when-i-have-time' }]) {
-		const server = new HideUntilData({});
-		server.save = async () => {};
+		const server = inMemoryHideUntils();
 		await (hideUntil.type === 'timestamp' ? server.hideUntilTimestamp('a', hideUntil.value) : server.hideUntilIHaveTime('a'));
 		const recorded = server.get({ threadId: 'a', lastUpdated: 0 });
 
-		const after = apply(mailbox([thread('a')]), { type: 'hide', threadIds: ['a'], hideUntil: { ...hideUntil, hiddenOn: recorded.hiddenOn } });
+		const after = apply(mailbox([thread('a')]), { type: 'hide', hideUntils: { a: { ...hideUntil, hiddenOn: recorded.hiddenOn } } });
 
 		assert.deepEqual(after.hideUntils.a, recorded);
 	}
@@ -214,7 +213,7 @@ test('updating a bundle that is gone changes nothing', () => {
 });
 
 test('new bundle ids are well-formed and differ', () => {
-	const ids = Array.from({ length: 20 }, () => newBundleId((bytes) => crypto.getRandomValues(bytes)));
+	const ids = Array.from({ length: 20 }, () => newBundleId());
 
 	assert.ok(ids.every(isBundleId));
 	assert.equal(new Set(ids).size, ids.length);
@@ -274,16 +273,15 @@ async function server(t, gmailThreads) {
 	const threadsDirectory = await mkdtemp(path.join(tmpdir(), 'mailbox-actions-'));
 	t.after(() => rm(threadsDirectory, { recursive: true, force: true }));
 	const threadRepository = createThreadRepository({ threadsDirectory, threadModelModule: { Thread } });
-	const bundles = new BundleData({ g: { bundleId: 'g', threadIds: ['b1', 'b2', 'b3'], createdAt: NOW - DAY } });
-	bundles.save = async () => {};
+	const bundles = inMemoryBundles({ g: { bundleId: 'g', threadIds: ['b1', 'b2', 'b3'], createdAt: NOW - DAY } });
 	const threadService = createThreadService({ threadRepository, bundles, followUps: { read: () => emptyFollowUpState(0) } });
 	const lastRefresheds = { markRefreshed: async () => {} };
 	for (const payload of gmailThreads) {
 		await threadService.saveThreadPayload({ threadPayload: payload, lastRefresheds });
 	}
-	const routes = [];
+	const routes = fakeRoutes();
 	const gmail = fakeGmail(gmailThreads);
-	registerThreadActionRoutes({ get() {}, post: (route, handler) => routes.push({ route: String(route), handler }) }, {
+	registerThreadActionRoutes(routes.app, {
 		bundles,
 		lastRefresheds,
 		logger: { error: (message) => { throw new Error(message); }, info() {}, warn() {} },
@@ -293,12 +291,9 @@ async function server(t, gmailThreads) {
 	});
 	return {
 		async post(verb, threadId, body) {
-			const route = routes.find((entry) => entry.route.endsWith(`)\\/${verb}$/`));
-			const res = { status() { return this; }, send(value) { this.body = value; return this; }, sendStatus() { return this; } };
-			await route.handler({ params: [threadId], body }, res);
-			return res.body;
+			return (await routes.call('POST', threadRoute(verb), { params: [threadId], body })).body;
 		},
-		mailbox: () => threadService.getMailbox({ hideUntils: new HideUntilData({}), bundles: bundles.listBundles(), groupingRules: { rules: [] } }),
+		mailbox: () => threadService.getMailbox({ hideUntils: inMemoryHideUntils(), bundles: bundles.listBundles(), groupingRules: { rules: [] } }),
 	};
 }
 

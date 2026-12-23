@@ -1,5 +1,5 @@
 export interface BundleDto {
 	bundleId: string;
-	threadIds: string[];
+	readonly threadIds: readonly string[];
 	createdAt: number;
 }

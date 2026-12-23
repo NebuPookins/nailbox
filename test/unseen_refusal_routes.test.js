@@ -2,9 +2,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { BundleData } from '../models/bundle.js';
 import registerBundleRoutes from '../src/server/routes/bundle_routes.js';
 import registerThreadActionRoutes from '../src/server/routes/thread_action_routes.js';
+import { fakeRoutes, threadRoute } from './support/fake_routes.js';
+import { inMemoryBundles } from './support/in_memory_stores.js';
 
 /**
  * The routes over a fake Gmail and cache. Each thread in `threads` has the
@@ -12,15 +13,12 @@ import registerThreadActionRoutes from '../src/server/routes/thread_action_route
  * thread in `failing` rejects.
  */
 function app({ threads = ['a'], withReply = [], failing = [], sentOnly = [] } = {}) {
-	const routes = [];
-	const register = (method) => (path, handler) => routes.push({ method, path, handler });
-	const fakeApp = { get: register('GET'), post: register('POST'), put: register('PUT'), delete: register('DELETE') };
+	const routes = fakeRoutes();
 	const changed = [];
 	const refreshed = [];
 	const removed = [];
 	const notifications = [];
-	const bundles = new BundleData(threads.length < 2 ? {} : { g: { bundleId: 'g', threadIds: [...threads], createdAt: 1 } });
-	bundles.save = async () => {};
+	const bundles = inMemoryBundles(threads.length < 2 ? {} : { g: { bundleId: 'g', threadIds: [...threads], createdAt: 1 } });
 	const gmail = async ({ method, path, query }) => {
 		const threadId = path.split('/')[2];
 		if (method === 'POST') {
@@ -58,21 +56,8 @@ function app({ threads = ['a'], withReply = [], failing = [], sentOnly = [] } = 
 		},
 		withGmailApi: (_res, callback) => callback(gmail),
 	};
-	registerThreadActionRoutes(fakeApp, dependencies);
-	registerBundleRoutes(fakeApp, dependencies);
-
-	async function post(matches, request) {
-		const route = routes.find((entry) => entry.method === 'POST' && matches(entry.path));
-		const res = {
-			statusCode: null,
-			body: undefined,
-			status(code) { this.statusCode = code; return this; },
-			send(body) { this.body = body; return this; },
-			sendStatus(code) { this.statusCode = code; return this; },
-		};
-		await route.handler(request, res);
-		return res;
-	}
+	registerThreadActionRoutes(routes.app, dependencies);
+	registerBundleRoutes(routes.app, dependencies);
 
 	return {
 		changed,
@@ -80,8 +65,8 @@ function app({ threads = ['a'], withReply = [], failing = [], sentOnly = [] } = 
 		removed,
 		notifications,
 		bundles,
-		postThread: (verb, body) => post((path) => path instanceof RegExp && String(path).endsWith(`)\\/${verb}$/`), { params: ['a'], body }),
-		postBundle: (verb, body) => post((path) => path === `/api/bundles/:bundleId/${verb}`, { params: { bundleId: 'g' }, body }),
+		postThread: (verb, body) => routes.call('POST', threadRoute(verb), { params: ['a'], body }),
+		postBundle: (verb, body) => routes.call('POST', (path) => path === `/api/bundles/:bundleId/${verb}`, { params: { bundleId: 'g' }, body }),
 	};
 }
 

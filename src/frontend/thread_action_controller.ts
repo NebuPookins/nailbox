@@ -1,11 +1,11 @@
 import { AppApi, BundleRemovalResponse, HideUntilValue, JsonValue, Result } from "./api.js";
 import type { Messenger, MsgHandle, AnnouncementAction } from "./messenger_shim.js";
 import type { ThreadListStore } from "./thread_list_store.js";
-import { asNotARealReply } from "../shared/follow_up.js";
-import { bundleThreadIds, captureThreads, inboxBundleThreadIds, type CapturedThread, type InboxExit, type MailboxAction } from "../shared/mailbox_actions.js";
+import { asNotARealReply, type FollowUp } from "../shared/follow_up.js";
+import { bundleThreadIds, captureThreads, inboxBundleThreadIds, labelChangeFor, type CapturedThread, type InboxExit, type MailboxAction } from "../shared/mailbox_actions.js";
 import { newBundleId } from "../shared/bundle_id.js";
 import { seenInMailbox, type SeenBundle, type SeenThread } from "./seen_thread.js";
-import type { NoReplyNeededPayload } from "./thread_grouping.js";
+import type { NoReplyNeededPayload, SetStarredPayload } from "./thread_grouping.js";
 
 interface Label {
 	id: string;
@@ -100,11 +100,14 @@ export function createThreadActionController({
 	appApi,
 	messengerGetter,
 	threadList,
+	refreshThreadList,
 }: {
 	appApi: AppApi
 	messengerGetter: () => Messenger;
 	/** Shows each action's outcome at once, and reverts it if the request fails. */
 	threadList: Pick<ThreadListStore, 'mailbox' | 'begin' | 'run'>;
+	/** Refetches the list, after changes the server doesn't broadcast. */
+	refreshThreadList: () => void;
 }) {
 	function capture(threadIds: readonly string[]): CapturedThread[] {
 		const mailbox = threadList.mailbox();
@@ -114,6 +117,23 @@ export function createThreadActionController({
 	/** The action(s) that undo a thread leaving the inbox. */
 	function restoring(captured: readonly CapturedThread[], removedLabelIds: readonly string[] = []): MailboxAction[] {
 		return captured.length === 0 ? [] : [{ type: 'restore', threads: captured, removedLabelIds }];
+	}
+
+	/** Refuses an action that would take a thread out of sight, as what the user saw of it is unknown. */
+	function reportUnknownSeen(actionMessenger: MsgHandle, threadId: string): ActionResult {
+		console.error('Not sending a request: unknown which messages of the thread the user has seen', { threadId });
+		actionMessenger.update({ type: 'error', message: `Nothing was changed: the messages of thread ${threadId} aren't loaded, so it can't be told what you've seen.` });
+		return { ok: false, reason: 'unknown-seen-messages' };
+	}
+
+	function reportUnknownSeenBundle(actionMessenger: MsgHandle, bundleId: string): ActionResult {
+		console.error('Not sending a request: unknown which messages of the bundle the user has seen', { bundleId });
+		actionMessenger.update({ type: 'error', message: "Nothing was changed: the bundle's threads aren't loaded, so it can't be told what you've seen." });
+		return { ok: false, reason: 'unknown-seen-messages' };
+	}
+
+	function settingFollowUp(captured: readonly CapturedThread[], followUpFor: (one: CapturedThread) => FollowUp): MailboxAction[] {
+		return captured.map((one): MailboxAction => ({ type: 'set-follow-up', captured: one, followUp: followUpFor(one) }));
 	}
 
 	function leavingInbox(threadIds: readonly string[], to: InboxExit): MailboxAction[] {
@@ -148,9 +168,7 @@ export function createThreadActionController({
 			return reportMissingThreadId(actionMessenger);
 		}
 		if (request === null) {
-			console.error('Not sending a request: unknown which messages of the thread the user has seen', { threadId, actions });
-			actionMessenger.update({ type: 'error', message: `Nothing was changed: the messages of thread ${threadId} aren't loaded, so it can't be told what you've seen.` });
-			return { ok: false, reason: 'unknown-seen-messages' };
+			return reportUnknownSeen(actionMessenger, threadId);
 		}
 		const result = await threadList.run(actions, () => attemptRequest(request));
 		if (!result.ok) {
@@ -213,16 +231,14 @@ export function createThreadActionController({
 			return {ok: false, reason: 'missing-bundle-id'};
 		}
 		if (seen.size === 0) {
-			console.error('Not sending a request: unknown which messages of the bundle the user has seen', { bundleId });
-			actionMessenger.update({ type: 'error', message: "Nothing was changed: the bundle's threads aren't loaded, so it can't be told what you've seen." });
-			return {ok: false, reason: 'unknown-seen-messages'};
+			return reportUnknownSeenBundle(actionMessenger, bundleId);
 		}
 		const mailbox = threadList.mailbox();
 		const inboxThreadIds = (mailbox === null ? [] : inboxBundleThreadIds(mailbox, bundleId))
 			.filter((threadId) => seen.has(threadId));
-		const settles = threadList.begin(inboxThreadIds.map((threadId): MailboxAction => ({ type: 'leave-inbox', threadIds: [threadId], to })));
+		const settle = threadList.begin(inboxThreadIds.map((threadId): MailboxAction => ({ type: 'leave-inbox', threadIds: [threadId], to })));
 		const result = await attemptRequest(() => request(Object.fromEntries([...seen].map(([threadId, one]) => [threadId, one.messageIds]))));
-		settles.forEach((settle, index) => settle(result.ok && result.value.threadIds.includes(inboxThreadIds[index])));
+		settle((index) => result.ok && result.value.threadIds.includes(inboxThreadIds[index]));
 		if (!result.ok) {
 			return reportFailedRequest(actionMessenger, result.error);
 		}
@@ -238,48 +254,13 @@ export function createThreadActionController({
 		return noneLeft ? {ok: false, reason: 'none-removed'} : {ok: true};
 	}
 
-	async function runBundleAction({
-		bundleId,
-		startMessage,
-		successMessage,
-		request,
-		makeUndo,
-	}: {
-		bundleId: string;
-		startMessage: string;
-		successMessage: string;
-		/** Must not reject; failures are reported through the Result. */
-		request: () => Promise<Result<JsonValue>>;
-		/** Builds the undo action from the successful result, if undo is available. */
-		makeUndo?: (result: Result<JsonValue>, actionMessenger: MsgHandle) => AnnouncementAction | null;
-	}): Promise<ActionResult> {
-		const actionMessenger = messengerGetter().info(startMessage);
-		if (!bundleId) {
-			actionMessenger.update({ type: 'error', message: 'Missing bundle id.' });
-			return {ok: false, reason: 'missing-bundle-id'};
-		}
-		const result = await request();
-		if (!result.ok) {
-			return reportFailedRequest(actionMessenger, result.error);
-		}
-		const undoAction = makeUndo ? makeUndo(result, actionMessenger) : null;
-		actionMessenger.update({ type: 'success', message: successMessage, action: undoAction });
-		return {ok: true};
-	}
-
-	function extractThreadIds(result: Result<JsonValue>): string[] {
-		if (!result.ok) return [];
-		const v = result.value as {threadIds?: unknown};
-		return Array.isArray(v.threadIds) ? v.threadIds.filter((id): id is string => typeof id === 'string') : [];
-	}
-
 	/**
 	 * Puts the threads back in the inbox one request at a time, showing them all
 	 * back at once; those not restored after a failure go away again.
 	 */
 	async function undoThreadList(threadIds: string[], captured: readonly CapturedThread[], actionMessenger: MsgHandle, startMsg: string, doneMsg: string): Promise<void> {
 		actionMessenger.update({ type: 'info', message: startMsg });
-		const settles = threadList.begin(threadIds.map((threadId): MailboxAction => ({
+		const settle = threadList.begin(threadIds.map((threadId): MailboxAction => ({
 			type: 'restore',
 			threads: captured.filter(({ thread }) => thread.threadId === threadId),
 			removedLabelIds: [],
@@ -287,19 +268,24 @@ export function createThreadActionController({
 		for (const [index, threadId] of threadIds.entries()) {
 			const r = await attemptRequest(() => appApi.unarchiveThread(threadId));
 			if (!r.ok) {
-				settles.slice(index).forEach((settle) => settle(false));
+				settle((other) => (other >= index ? false : undefined));
 				actionMessenger.update({ type: 'error', message: `Undo failed for thread ${threadId}.` });
 				return;
 			}
-			settles[index](true);
+			settle((other) => (other === index ? true : undefined));
 		}
 		actionMessenger.update({ type: 'success', message: doneMsg });
 	}
 
-	/** A hide-until as of now, the moment the user chose it, having seen the thread through seenThrough. */
-	function hiding(threadId: string, value: HideUntilValue, seenThrough: number | null): MailboxAction {
-		const hideUntil = { ...value, hiddenOn: Date.now() };
-		return { type: 'hide', threadIds: [threadId], hideUntil: seenThrough === null ? hideUntil : { ...hideUntil, seenThrough } };
+	/** Hides the threads as of now, the moment the user chose it, each seen through the given time. */
+	function hiding(value: HideUntilValue, seenThroughByThreadId: Readonly<Record<string, number>>): MailboxAction[] {
+		const hiddenOn = Date.now();
+		return [{
+			type: 'hide',
+			hideUntils: Object.fromEntries(Object.entries(seenThroughByThreadId).map(([threadId, seenThrough]) => (
+				[threadId, { ...value, hiddenOn, seenThrough }] as const
+			))),
+		}];
 	}
 
 	return {
@@ -308,10 +294,13 @@ export function createThreadActionController({
 			return seenInMailbox(threadList.mailbox(), threadId);
 		},
 		seenInBundle,
-		/** seenThrough is the thread's lastUpdated as the user saw it, or null if unknown. */
-		async hideThread(threadId: string, value: HideUntilValue, seenThrough: number | null): Promise<ActionResult> {
+		async hideThread(threadId: string, value: HideUntilValue, seen: SeenThread | null): Promise<ActionResult> {
 			const actionMessenger = messengerGetter().info(`Hiding thread ${threadId}.`);
-			const result = await attemptRequest(() => threadList.run([hiding(threadId, value, seenThrough)], () => appApi.hideThread(threadId, value, seenThrough)));
+			if (seen === null) {
+				return reportUnknownSeen(actionMessenger, threadId);
+			}
+			const seenThrough = seen.lastUpdated;
+			const result = await attemptRequest(() => threadList.run(hiding(value, { [threadId]: seenThrough }), () => appApi.hideThread(threadId, value, seenThrough)));
 			if (!result.ok) {
 				actionMessenger.update({ type: 'error', message: result.error.message || 'Failed to hide thread.' });
 				return { ok: false, reason: 'request-failed' };
@@ -319,13 +308,14 @@ export function createThreadActionController({
 			actionMessenger.update({ type: 'success', message: `Successfully hid thread ${threadId}.` });
 			return { ok: true };
 		},
+		/** Hides the members that the user has seen; any others stay as they are. */
 		async hideBundle(bundleId: string, value: HideUntilValue, seen: SeenBundle): Promise<ActionResult> {
 			const actionMessenger = messengerGetter().info(`Hiding bundle ${bundleId}.`);
-			const mailbox = threadList.mailbox();
-			const members = mailbox === null ? [] : bundleThreadIds(mailbox, bundleId);
-			const actions = members.map((threadId) => hiding(threadId, value, seen.get(threadId)?.lastUpdated ?? null));
+			if (seen.size === 0) {
+				return reportUnknownSeenBundle(actionMessenger, bundleId);
+			}
 			const seenThroughByThreadId = Object.fromEntries([...seen].map(([threadId, one]) => [threadId, one.lastUpdated]));
-			const result = await attemptRequest(() => threadList.run(actions, () => appApi.hideBundle(bundleId, value, seenThroughByThreadId)));
+			const result = await attemptRequest(() => threadList.run(hiding(value, seenThroughByThreadId), () => appApi.hideBundle(bundleId, value, seenThroughByThreadId)));
 			if (!result.ok) {
 				actionMessenger.update({ type: 'error', message: result.error.message || 'Failed to hide bundle.' });
 				return { ok: false, reason: 'request-failed' };
@@ -410,34 +400,6 @@ export function createThreadActionController({
 				request: (seenMessageIds) => appApi.addLabelToBundle(bundleId, labelId, seenMessageIds),
 			});
 		},
-		deleteBundle(bundleId: string) {
-			return runBundleAction({
-				bundleId,
-				startMessage: `Ungrouping bundle ${bundleId}...`,
-				successMessage: `Bundle ungrouped.`,
-				request: () => threadList.run([{ type: 'delete-bundle', bundleId }], () => attemptRequest(() => appApi.deleteBundle(bundleId))),
-				makeUndo: (result, actionMessenger) => {
-					const threadIds = extractThreadIds(result);
-					if (threadIds.length === 0) return null;
-					return {
-						label: 'Undo',
-						onClick: async () => {
-							actionMessenger.update({ type: 'info', message: `Regrouping ${threadIds.length} threads...` });
-							const newId = newBundleId((bytes) => crypto.getRandomValues(bytes));
-							const r = await threadList.run(
-								[{ type: 'create-bundle', bundle: { bundleId: newId, threadIds, createdAt: Date.now() } }],
-								() => attemptRequest(() => appApi.createBundle(newId, threadIds)),
-							);
-							if (!r.ok) {
-								actionMessenger.update({ type: 'error', message: 'Failed to regroup bundle.' });
-							} else {
-								actionMessenger.update({ type: 'success', message: 'Bundle regrouped.' });
-							}
-						},
-					};
-				},
-			});
-		},
 		/** Stops the follow-up reminder for my latest message in the thread; Undo turns it back on. */
 		markNoReplyNeeded({ threadId }: NoReplyNeededPayload) {
 			const captured = capture([threadId]);
@@ -445,10 +407,10 @@ export function createThreadActionController({
 				threadId,
 				startMessage: `Marking thread ${threadId} as needing no reply...`,
 				successMessage: `Stopped waiting for a reply in thread ${threadId}.`,
-				actions: captured.map((one): MailboxAction => ({ type: 'set-follow-up', captured: one, followUp: { kind: 'untracked' } })),
+				actions: settingFollowUp(captured, () => ({ kind: 'untracked' })),
 				request: () => appApi.markNoReplyNeeded(threadId),
 				undo: {
-					actions: () => captured.map((one): MailboxAction => ({ type: 'set-follow-up', captured: one, followUp: one.thread.followUp })),
+					actions: () => settingFollowUp(captured, (one) => one.thread.followUp),
 					request: () => appApi.unmarkNoReplyNeeded(threadId),
 					startMessage: `Waiting for a reply in thread ${threadId} again...`,
 					successMessage: `Waiting for a reply in thread ${threadId} again.`,
@@ -465,10 +427,10 @@ export function createThreadActionController({
 				threadId,
 				startMessage: `Marking the reply in thread ${threadId} as not a real reply...`,
 				successMessage: `Waiting for a real reply in thread ${threadId}.`,
-				actions: captured.map((one): MailboxAction => ({ type: 'set-follow-up', captured: one, followUp: asNotARealReply(one.thread.followUp) })),
+				actions: settingFollowUp(captured, (one) => asNotARealReply(one.thread.followUp)),
 				request: () => appApi.markNotARealReply(threadId),
 				undo: {
-					actions: () => captured.map((one): MailboxAction => ({ type: 'set-follow-up', captured: one, followUp: one.thread.followUp })),
+					actions: () => settingFollowUp(captured, (one) => one.thread.followUp),
 					request: ({ messageIds }) => appApi.unmarkNotARealReply(threadId, messageIds),
 					startMessage: `Counting the reply in thread ${threadId} again...`,
 					successMessage: `The reply in thread ${threadId} counts again.`,
@@ -477,20 +439,73 @@ export function createThreadActionController({
 		},
 		moveThreadToLabel(threadId: string, labelId: string, seen: SeenThread | null) {
 			const captured = capture([threadId]);
+			const to: InboxExit = { kind: 'label', labelId };
 			return runThreadAction({
 				threadId,
 				startMessage: `Moving thread ${threadId} to label...`,
 				successMessage: `Successfully moved thread ${threadId} to label.`,
-				actions: leavingInbox([threadId], { kind: 'label', labelId }),
+				actions: leavingInbox([threadId], to),
 				request: seen === null ? null : () => appApi.moveThreadToLabel(threadId, labelId, seen.messageIds),
 				undo: {
-					// The move also marked it read, which the server's undo leaves so.
-					actions: (move) => restoring(captured, [...move.addedLabelIds, 'UNREAD']),
+					// The server's undo takes off what the move added, and leaves it
+					// read: what the move removed, apart from INBOX, stays removed.
+					actions: (move) => restoring(captured, [...move.addedLabelIds, ...labelChangeFor(to).removed.filter((id) => id !== 'INBOX')]),
 					request: (move) => appApi.unmoveThread(threadId, move),
 					startMessage: `Moving thread ${threadId} back to inbox...`,
 					successMessage: `Moved thread ${threadId} back to inbox.`,
 				},
 			});
+		},
+		async setStarred({ threadId, starred }: SetStarredPayload): Promise<ActionResult> {
+			const actionMessenger = messengerGetter().info(`${starred ? 'Starring' : 'Unstarring'} thread ${threadId}...`);
+			const result = await attemptRequest(() => threadList.run(
+				[{ type: 'set-starred', threadId, starred }],
+				() => (starred ? appApi.starThread(threadId) : appApi.unstarThread(threadId)),
+			));
+			if (!result.ok) {
+				actionMessenger.update({ type: 'error', message: result.error.message || `Failed to ${starred ? 'star' : 'unstar'} thread.` });
+				return { ok: false, reason: 'request-failed' };
+			}
+			// The server only broadcasts when the cached copy changed, so refresh regardless.
+			refreshThreadList();
+			actionMessenger.update({ type: 'success', message: starred ? 'Thread starred.' : 'Thread unstarred.' });
+			return { ok: true };
+		},
+		async createBundle(threadIds: string[]): Promise<ActionResult> {
+			const bundleId = newBundleId();
+			const result = await attemptRequest(() => threadList.run(
+				[{ type: 'create-bundle', bundle: { bundleId, threadIds, createdAt: Date.now() } }],
+				() => appApi.createBundle(bundleId, threadIds),
+			));
+			if (!result.ok) {
+				messengerGetter().error(result.error.message);
+				return { ok: false, reason: 'request-failed' };
+			}
+			refreshThreadList();
+			return { ok: true };
+		},
+		async editBundle(bundleId: string, threadIds: string[], mergeBundleIds: string[]): Promise<ActionResult> {
+			const result = await attemptRequest(() => threadList.run(
+				[{ type: 'update-bundle', bundleId, threadIds, mergeBundleIds }],
+				() => appApi.updateBundle(bundleId, threadIds, mergeBundleIds),
+			));
+			if (!result.ok) {
+				messengerGetter().error(result.error.message);
+				return { ok: false, reason: 'request-failed' };
+			}
+			refreshThreadList();
+			return { ok: true };
+		},
+		async ungroupBundle(bundleId: string): Promise<ActionResult> {
+			const actionMessenger = messengerGetter().info(`Ungrouping bundle ${bundleId}...`);
+			const result = await attemptRequest(() => threadList.run([{ type: 'delete-bundle', bundleId }], () => appApi.deleteBundle(bundleId)));
+			if (!result.ok) {
+				actionMessenger.update({ type: 'error', message: result.error.message || 'Failed to ungroup bundle.' });
+				return { ok: false, reason: 'request-failed' };
+			}
+			refreshThreadList();
+			actionMessenger.update({ type: 'success', message: 'Bundle ungrouped.' });
+			return { ok: true };
 		},
 		openLabelPicker({
 			threadId,

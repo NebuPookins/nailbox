@@ -5,10 +5,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { HideUntilData } from '../models/hide_until.js';
 import { Thread } from '../models/thread.js';
 import { summaryFieldsOf } from '../src/server/domain/thread_summary.js';
 import { threadListViewOf } from '../src/shared/mailbox.js';
+import { inMemoryHideUntils } from './support/in_memory_stores.js';
 import { bundle, DAY, HOUR, mailbox, thread } from './support/mailbox_fixtures.js';
 
 const MINUTE = 60 * 1000;
@@ -31,8 +31,7 @@ function synced(...messages) {
 }
 
 async function hiddenRecord(type, seenThrough) {
-	const hideUntils = new HideUntilData({});
-	hideUntils.save = async () => {};
+	const hideUntils = inMemoryHideUntils();
 	await (type === 'timestamp'
 		? hideUntils.hideUntilTimestamp('a', Date.now() + DAY, seenThrough)
 		: hideUntils.hideUntilIHaveTime('a', seenThrough));

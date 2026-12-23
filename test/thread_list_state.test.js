@@ -262,8 +262,7 @@ test('a removed row\'s replacement shows at once', () => {
 test('a hidden thread reappears once its time passes', () => {
 	const state = changeStarted(loaded(AB), 'h1', {
 		type: 'hide',
-		threadIds: ['a'],
-		hideUntil: { type: 'timestamp', value: NOW + DAY, hiddenOn: NOW },
+		hideUntils: { a: { type: 'timestamp', value: NOW + DAY, hiddenOn: NOW } },
 	});
 
 	assert.deepEqual(rowIds(groupsOf(state)), ['b']);

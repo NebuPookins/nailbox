@@ -53,7 +53,7 @@ interface LabelPickerIsland {
 }
 
 interface ThreadListIsland {
-	setView(view: ThreadListView, pendingStarThreadIds: ReadonlySet<string>): void;
+	setView(view: ThreadListView, pendingStarThreadIds: ReadonlySet<string>, animateRemovals: boolean): void;
 	setLabels(labels: LabelData[]): void;
 }
 
@@ -376,7 +376,7 @@ export function createIslandManager({
 	function clearThreadList() {
 		var islandState = ensureThreadListIsland();
 		if (islandState) {
-			islandState.instance.setView({ groups: [], listedThreadIds: new Set() }, new Set());
+			islandState.instance.setView({ groups: [], listedThreadIds: new Set() }, new Set(), true);
 		}
 	}
 

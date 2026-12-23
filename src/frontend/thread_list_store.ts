@@ -2,6 +2,7 @@
  * Holds the thread list state and re-renders the list on every change to it,
  * including the passing of time.
  */
+import { shuffleHourOf } from '../shared/hide_until.js';
 import type { MailboxAction } from '../shared/mailbox_actions.js';
 import type { Mailbox, ThreadListView } from '../shared/mailbox.js';
 import type { Result } from './api.js';
@@ -20,10 +21,12 @@ import {
 	type Tick,
 } from './thread_list_state.js';
 
-const HOUR_MS = 60 * 60 * 1000;
-
-/** Ends a started action: keeps its effect if the server did it, else undoes it. */
-export type SettleAction = (succeeded: boolean) => void;
+/**
+ * Ends started actions, all at once. succeeded is asked about each by its index
+ * among those started: true keeps its effect as the server did it, false undoes
+ * it, and undefined leaves it pending.
+ */
+export type SettleActions = (succeeded: (index: number) => boolean | undefined) => void;
 
 export interface ThreadListStore {
 	/** The mailbox as the user sees it, or null before the first one arrives. */
@@ -34,8 +37,8 @@ export interface ThreadListStore {
 	snapshotReceived(mailbox: Mailbox, requestedAt: Tick): ThreadListView;
 	/** Forgets everything, without rendering. */
 	discard(): void;
-	/** Shows the actions' effects at once. Returns one SettleAction per action, in order. */
-	begin(actions: readonly MailboxAction[]): SettleAction[];
+	/** Shows the actions' effects at once. Returns what ends them. */
+	begin(actions: readonly MailboxAction[]): SettleActions;
 	/**
 	 * Shows the actions' effects at once, then keeps them or undoes them
 	 * depending on how the request ends. A rejected request counts as a failure
@@ -51,43 +54,48 @@ export interface ThreadListStore {
 
 export function createThreadListStore({ now, render }: {
 	now: () => number;
-	render: (view: ThreadListView, pendingStarThreadIds: ReadonlySet<string>) => void;
+	/** animateRemovals: whether rows that are no longer listed play the removal animation. */
+	render: (view: ThreadListView, pendingStarThreadIds: ReadonlySet<string>, animateRemovals: boolean) => void;
 }): ThreadListStore {
 	// Only ever reassigned to the result of a thread_list_state transition.
 	let state = initialThreadListState();
 	let nextChangeNumber = 0;
-	const hourNow = function(): number { return Math.floor(now() / HOUR_MS); };
-	let lastTickHour = hourNow();
+	const hourNow = function(): number { return shuffleHourOf(now()); };
+	/** When the latest mailbox was asked for, so its selection is at least this recent. */
+	let snapshotRequestedHour = hourNow();
+	let requestHour = hourNow();
 	let lastSnapshotHour = hourNow();
-	let lastListedThreadIds: ReadonlySet<string> = new Set();
 
-	/** @param alsoListed threads to report as listed, so their rows go without looking removed */
-	function renderView(alsoListed: ReadonlySet<string> = new Set()): ThreadListView {
+	function renderView(animateRemovals: boolean = true): ThreadListView {
 		const view = threadListView(state, now());
-		lastListedThreadIds = view.listedThreadIds;
-		const shown = alsoListed.size === 0
-			? view
-			: { ...view, listedThreadIds: new Set([...view.listedThreadIds, ...alsoListed]) };
-		render(shown, pendingStarThreadIds(state));
+		render(view, pendingStarThreadIds(state), animateRemovals);
 		return view;
 	}
 
-	function begin(actions: readonly MailboxAction[]): SettleAction[] {
+	function begin(actions: readonly MailboxAction[]): SettleActions {
 		const changes = actions.map(function(action): ActionToStart {
 			nextChangeNumber += 1;
 			return { id: 'change-' + nextChangeNumber, action };
 		});
 		if (changes.length === 0) {
-			return [];
+			return function() {};
 		}
 		state = changesStarted(state, changes);
 		renderView();
-		return changes.map(function({ id }): SettleAction {
-			return function(succeeded) {
-				state = succeeded ? changeConfirmed(state, id) : changeFailed(state, id);
+		return function(succeeded) {
+			const outcomes = changes.flatMap(function({ id, action }, index) {
+				const outcome = succeeded(index);
+				return outcome === undefined ? [] : [{ id, action, outcome }];
+			});
+			state = outcomes.reduce(function(next, { id, outcome }) {
+				return outcome ? changeConfirmed(next, id) : changeFailed(next, id);
+			}, state);
+			// A confirmed action stays applied, so the list only changes if one
+			// is undone, or a star stops being pending.
+			if (outcomes.some(function({ action, outcome }) { return !outcome || action.type === 'set-starred'; })) {
 				renderView();
-			};
-		});
+			}
+		};
 	}
 
 	return {
@@ -95,6 +103,7 @@ export function createThreadListStore({ now, render }: {
 		snapshotRequested: function() {
 			const [requested, requestedAt] = snapshotRequested(state);
 			state = requested;
+			requestHour = hourNow();
 			return requestedAt;
 		},
 		snapshotReceived: function(mailbox, requestedAt) {
@@ -104,34 +113,31 @@ export function createThreadListStore({ now, render }: {
 			const hour = hourNow();
 			const reshuffled = hour !== lastSnapshotHour;
 			lastSnapshotHour = hour;
-			return renderView(reshuffled ? lastListedThreadIds : new Set());
+			snapshotRequestedHour = requestHour;
+			return renderView(!reshuffled);
 		},
 		discard: function() {
 			state = snapshotDiscarded(state);
-			lastListedThreadIds = new Set();
 		},
 		begin,
 		async run<T>(actions: readonly MailboxAction[], request: () => Promise<Result<T>>): Promise<Result<T>> {
-			const settles = begin(actions);
+			const settle = begin(actions);
 			let result: Result<T>;
 			try {
 				result = await request();
 			} catch (error) {
 				console.error('Request for a list action threw', { actions }, error);
-				settles.forEach(function(settle) { settle(false); });
+				settle(function() { return false; });
 				throw error;
 			}
-			settles.forEach(function(settle) { settle(result.ok); });
+			settle(function() { return result.ok; });
 			return result;
 		},
 		tick: function() {
-			const hour = hourNow();
-			const hourChanged = hour !== lastTickHour;
-			lastTickHour = hour;
 			if (state.snapshot !== null) {
 				renderView();
 			}
-			return hourChanged;
+			return hourNow() !== snapshotRequestedHour;
 		},
 	};
 }

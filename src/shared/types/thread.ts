@@ -1,5 +1,4 @@
 import type {FollowUpFacts} from '../follow_up.js';
-import type {SortType} from './grouping_rules.js';
 
 export interface PersonDto {
 	name: string;
@@ -11,15 +10,15 @@ export type Visibility = 'updated' | 'visible' | 'when-i-have-time' | 'hidden' |
 export interface ThreadSummaryDto {
 	type: 'thread';
 	threadId: string;
-	senders: PersonDto[];
-	receivers: PersonDto[];
+	senders: ReadonlyArray<Readonly<PersonDto>>;
+	receivers: ReadonlyArray<Readonly<PersonDto>>;
 	lastUpdated: number;
 	/** When the newest message that canBeUnseen arrived, or null if there is none. */
 	lastReceived: number | null;
 	subject: string;
 	snippet: string | null;
-	messageIds: string[];
-	labelIds: string[];
+	messageIds: readonly string[];
+	labelIds: readonly string[];
 	visibility: Visibility;
 	isWhenIHaveTime: boolean;
 	totalTimeToReadSeconds: number;
@@ -41,15 +40,15 @@ export type ThreadSummaryFields = Omit<ThreadSummaryDto, 'visibility' | 'isWhenI
 export interface BundleSummaryDto {
 	type: 'bundle';
 	bundleId: string;
-	threadIds: string[];
-	senders: PersonDto[];
+	threadIds: readonly string[];
+	senders: ReadonlyArray<Readonly<PersonDto>>;
 	lastUpdated: number;
 	subject: string;
 	snippet: string | null;
 	visibility: ThreadSummaryDto['visibility'];
 	isWhenIHaveTime: boolean;
 	threadCount: number;
-	memberThreads: ThreadSummaryDto[];
+	memberThreads: readonly ThreadSummaryDto[];
 	totalTimeToReadSeconds: number;
 	recentMessageReadTimeSeconds: number;
 	/** Whether any member is awaiting a reply, which shows the whole bundle in "Awaiting reply". */
@@ -62,7 +61,5 @@ export type ThreadRowItem = ThreadSummaryDto | BundleSummaryDto;
 
 export interface ThreadGroupDto {
 	label: string;
-	threads: ThreadSummaryDto[];
-	items: ThreadRowItem[];
-	sortType: SortType;
+	items: readonly ThreadRowItem[];
 }

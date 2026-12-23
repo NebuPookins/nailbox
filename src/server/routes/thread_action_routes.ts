@@ -3,7 +3,7 @@ import util from 'util';
 import type {Application, Request, Response} from 'express';
 
 import {refreshSingleThreadFromGmail} from '../services/gmail_sync_service.js';
-import {settleThreadAfterLeavingInbox} from '../services/inbox_removal.js';
+import {gmailModifyFor, settleThreadAfterLeavingInbox} from '../services/inbox_removal.js';
 import {checkSeenThread, refreshRefusedThread, UNSEEN_MESSAGES_CODE} from '../services/unseen_refusal.js';
 import type {ListedMessage} from '../domain/unseen_messages.js';
 import type {GmailMoveThreadResponseDto} from '../types/auth.js';
@@ -210,9 +210,7 @@ export default function registerThreadActionRoutes(app: Application, dependencie
 			await removeThreadFromInboxAndCache(req, res, threadId, 'Not archived', sendGmailRequest({
 				method: 'POST',
 				path: `/threads/${threadId}/modify`,
-				json: {
-					removeLabelIds: ['INBOX'],
-				},
+				json: gmailModifyFor({kind: 'archive'}),
 			}));
 		} catch (error) {
 			logger.error(util.inspect(error));
@@ -226,10 +224,7 @@ export default function registerThreadActionRoutes(app: Application, dependencie
 			await removeThreadFromInboxAndCache(req, res, threadId, 'Not reported as spam', sendGmailRequest({
 				method: 'POST',
 				path: `/threads/${threadId}/modify`,
-				json: {
-					removeLabelIds: ['INBOX'],
-					addLabelIds: ['SPAM'],
-				},
+				json: gmailModifyFor({kind: 'spam'}),
 			}));
 		} catch (error) {
 			logger.error(util.inspect(error));
@@ -250,10 +245,7 @@ export default function registerThreadActionRoutes(app: Application, dependencie
 				await gmailRequest({
 					method: 'POST',
 					path: `/threads/${threadId}/modify`,
-					json: {
-						removeLabelIds: ['INBOX', 'UNREAD'],
-						addLabelIds: [labelId],
-					},
+					json: gmailModifyFor({kind: 'label', labelId}),
 				});
 				return {addedLabelIds: alreadyLabelled ? [] : [labelId]};
 			});

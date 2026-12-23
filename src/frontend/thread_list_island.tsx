@@ -13,14 +13,14 @@ import { formatPerson } from './person_presenter.js';
 import { uniqBy } from '../../helpers/arrays.js';
 import { animatingRowKey, goneItems, groupsWithAnimatingRows, itemKey, type AnimatingRow } from './animating_rows.js';
 import {
-	type ThreadListGroup,
 	type ThreadOpenPayload,
 	type NoReplyNeededPayload,
 	type SetStarredPayload,
 } from './thread_grouping.js';
-import type { BundleSummaryDto, PersonDto, ThreadRowItem, ThreadSummaryDto } from '../shared/types/thread.js';
+import type { BundleSummaryDto, PersonDto, ThreadGroupDto, ThreadRowItem, ThreadSummaryDto } from '../shared/types/thread.js';
 import type { ThreadListView } from '../shared/mailbox.js';
 import { AWAITING_REPLY_GROUP } from '../shared/types/grouping_rules.js';
+import { isInInbox } from '../shared/labels.js';
 
 interface LabelInfo {
 	id: string;
@@ -103,15 +103,6 @@ function StarredIcon() {
 	return <span className="bi bi-star-fill starred-icon" title="Starred" aria-label="Starred" style={STAR_STYLE}></span>;
 }
 
-/**
- * Whether the thread is in the Gmail inbox. Done, Delete, Label and Spam are
- * only offered then, as their Undo puts the thread back in the inbox; a thread
- * outside it is only listed because it is awaiting a reply.
- */
-function isInInbox(thread: ThreadSummaryDto): boolean {
-	return thread.labelIds.includes('INBOX');
-}
-
 interface ThreadRowProps {
 	thread: ThreadSummaryDto;
 	labels: LabelInfo[];
@@ -174,6 +165,9 @@ function ThreadRow({ thread, labels, starPending, isRemoving, showNoReplyNeeded,
 	const senders = Array.isArray(thread.senders) ? thread.senders : [];
 	const receivers = Array.isArray(thread.receivers) ? thread.receivers : [];
 	const mainDisplayedLabelIds = getThreadMainDisplayedLabelIds(thread);
+	// Done, Delete, Label and Spam are only offered for a thread in the inbox, as
+	// their Undo puts it back there; one outside it is only listed because it is
+	// awaiting a reply.
 	const inInbox = isInInbox(thread);
 
 	function handleRowClick(e: React.MouseEvent<HTMLDivElement>) {
@@ -548,7 +542,7 @@ function GroupNav({ groups, onSelectGroup }: GroupNavProps) {
 }
 
 interface ThreadListAppProps {
-	groups: readonly ThreadListGroup[];
+	groups: readonly ThreadGroupDto[];
 	labels: LabelInfo[];
 	pendingStarThreadIds: ReadonlySet<string>;
 	removingThreadIds: Set<string>;
@@ -840,7 +834,7 @@ interface MountThreadListIslandDeps {
 
 export function mountThreadListIsland({ container, onAddSenderRule, onArchive, onDelete, onMarkSpam, onNoReplyNeeded, onOpenLaterPicker, onOpenLabelPicker, onOpenThread, onSetStarred, onCreateBundle, onEditBundle, onArchiveBundle, onOpenLaterPickerForBundle, onOpenLabelPickerForBundle, onUngroup, onDebugGrouping }: MountThreadListIslandDeps) {
 	const root = createRoot(container);
-	let latestGroups: readonly ThreadListGroup[] = [];
+	let latestGroups: readonly ThreadGroupDto[] = [];
 	/** Rows that left the latest groups and are still animating out, by animatingRowKey. */
 	let animatingRows: ReadonlyMap<string, AnimatingRow> = new Map();
 	let nextAnimationToken = 0;
@@ -887,11 +881,12 @@ export function mountThreadListIsland({ container, onAddSenderRule, onArchive, o
 
 	return {
 		/**
-		 * Replaces the list contents. Rows that were on screen and whose threads are no longer
-		 * listed play the removal animation before they are dropped; rows that come back just
+		 * Replaces the list contents. With animateRemovals, rows that were on screen and whose
+		 * threads are no longer listed play the removal animation before they are dropped;
+		 * without it they just go. Rows already animating finish. Rows that come back just
 		 * show, and rows pushed out of their group by others just go.
 		 */
-		setView: function({ groups: newGroups, listedThreadIds }: ThreadListView, newPendingStarThreadIds: ReadonlySet<string>) {
+		setView: function({ groups: newGroups, listedThreadIds }: ThreadListView, newPendingStarThreadIds: ReadonlySet<string>, animateRemovals: boolean) {
 			const displayedBefore = groupsWithAnimatingRows(latestGroups, animatingRows);
 			const stillGone = new Map(goneItems(displayedBefore, newGroups, listedThreadIds).map(function(row) {
 				return [animatingRowKey(row), row];
@@ -899,7 +894,7 @@ export function mountThreadListIsland({ container, onAddSenderRule, onArchive, o
 			// Rows already animating keep their animation; rows that came back stop animating.
 			const kept = [...animatingRows].filter(function([key]) { return stillGone.has(key); });
 			const started = [...stillGone]
-				.filter(function([key]) { return !animatingRows.has(key); })
+				.filter(function([key]) { return animateRemovals && !animatingRows.has(key); })
 				.map(function([key, row]): [string, AnimatingRow] {
 					nextAnimationToken += 1;
 					return [key, { ...row, token: nextAnimationToken }];

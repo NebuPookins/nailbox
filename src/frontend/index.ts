@@ -130,7 +130,7 @@ interface FrontendApi {
 		onSetStarred: (payload: SetStarredPayload) => void;
 		onUngroup: (bundleId: string) => void;
 	}): {
-		setView(view: ThreadListView, pendingStarThreadIds: ReadonlySet<string>): void;
+		setView(view: ThreadListView, pendingStarThreadIds: ReadonlySet<string>, animateRemovals: boolean): void;
 		setLabels(labels: Array<{ id: string; name: string }>): void;
 	};
 	mountThreadViewerIsland(opts: {
