@@ -36,7 +36,7 @@ function isMyMessage(message: Pick<FollowUpMessage, 'labelIds'>): boolean {
 export interface SentMessageFacts {
 	readonly messageId: string;
 	readonly sentAt: number;
-	/** Lower-cased addresses in the message's To, Cc and Bcc, except the sender's own. */
+	/** Lower-cased addresses in the message's To, Cc and Bcc, except the sender's own (and variants of it, see mailboxOf). */
 	readonly recipients: readonly string[];
 }
 
@@ -61,6 +61,25 @@ function lowerCaseEmails(people: ReadonlyArray<{email?: string | undefined} | nu
 }
 
 /**
+ * The mailbox a lower-cased address delivers to, so variants of one address
+ * compare equal: "me+tag@example.com" is "me@example.com", and Gmail also
+ * ignores dots before the "@".
+ *
+ * Only for deciding whether to remind: don't use it to choose who gets mail
+ * (e.g. reply-all), where a wrong match would drop a real recipient.
+ */
+function mailboxOf(address: string): string {
+	const at = address.lastIndexOf('@');
+	if (at < 0) {
+		return address;
+	}
+	const domain = address.slice(at + 1);
+	const untagged = address.slice(0, at).replace(/(?<=.)\+.*$/, '');
+	const isGmail = domain === 'gmail.com' || domain === 'googlemail.com';
+	return isGmail ? `${untagged.replaceAll('.', '')}@gmail.com` : `${untagged}@${domain}`;
+}
+
+/**
  * Null if I never wrote in the thread. Deleted (trashed) messages are
  * ignored: deleting my latest message, or the whole thread, says the matter
  * is done, so it needs no further reminders.
@@ -72,12 +91,12 @@ export function followUpFactsOf(messages: readonly FollowUpMessage[]): FollowUpF
 		return null;
 	}
 	const sentAt = latestSent.timestamp();
-	const myAddress = lowerCaseEmails([latestSent.sender()])[0];
+	const [myMailbox] = lowerCaseEmails([latestSent.sender()]).map(mailboxOf);
 	return {
 		latestSent: {
 			messageId: latestSent.id(),
 			sentAt,
-			recipients: [...new Set(lowerCaseEmails(latestSent.addressees()))].filter((address) => address !== myAddress),
+			recipients: [...new Set(lowerCaseEmails(latestSent.addressees()))].filter((address) => mailboxOf(address) !== myMailbox),
 		},
 		laterMessages: chronological
 			.filter((message) => message.timestamp() > sentAt && !isMyMessage(message))

@@ -35,8 +35,8 @@ function message({ id, from, to = [], cc = [], labelIds = [], at }) {
 	return { id, threadId: 't1', labelIds, internalDate: String(at), payload: { headers } };
 }
 
-function sentByMe({ id, to = [ALICE], cc, at }) {
-	return message({ id, from: ME, to, cc, labelIds: ['SENT'], at });
+function sentByMe({ id, from = ME, to = [ALICE], cc, at }) {
+	return message({ id, from, to, cc, labelIds: ['SENT'], at });
 }
 
 function receivedFrom({ id, from, at }) {
@@ -287,6 +287,18 @@ test('mail I sent only to myself is not tracked', () => {
 	const note = sentByMe({ id: 's1', to: [`Me <${ME}>`], at: FRIDAY_3PM });
 
 	assert.equal(statusOf([note], { now: FRIDAY_3PM + 30 * DAY }).kind, 'untracked');
+});
+
+test('mail I sent only to a variant of my own address is not tracked', () => {
+	const later = FRIDAY_3PM + 30 * DAY;
+	const statusOfMail = (from, to) => statusOf([sentByMe({ id: 's1', from, to, at: FRIDAY_3PM })], { now: later }).kind;
+
+	assert.equal(statusOfMail(ME, ['Me+notes@example.com']), 'untracked');
+	assert.equal(statusOfMail('jane.doe@gmail.com', ['janedoe+notes@gmail.com']), 'untracked');
+	// Dots only stop mattering at Gmail; elsewhere this is someone else.
+	assert.equal(statusOfMail('jane.doe@example.com', ['janedoe@example.com']), 'raised');
+	// Someone else was also addressed, so they can still reply.
+	assert.equal(statusOfMail(ME, ['me+notes@example.com', ALICE]), 'raised');
 });
 
 test('the reminder watcher tells clients to refetch when a thread is newly raised', async () => {
