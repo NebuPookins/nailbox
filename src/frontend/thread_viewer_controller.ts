@@ -2,6 +2,7 @@ import { humanizeDuration } from './display_format.js';
 import type { ThreadMessageDto } from '../server/types/thread.js';
 import type { PersonDto } from '../shared/types/thread.js';
 import type { ThreadOpenPayload } from './thread_grouping.js';
+import type { SeenThread } from './seen_thread.js';
 import type { Result, ThreadDataResponse } from './api.js';
 import type { Messenger, MsgHandle } from './messenger_shim.js';
 
@@ -46,11 +47,18 @@ interface ThreadWithModal {
 	hideModal(): void;
 }
 
+/** For an action that takes the open thread out of sight. */
+interface SeenThreadWithModal extends ThreadWithModal {
+	/** What the viewer shows of the thread; null until it shows a message. */
+	seen: SeenThread | null;
+}
+
 interface ShowLaterPickerOptions {
 	threadId?: string | null;
 	subject?: string;
+	seen: SeenThread | null;
 	hideModal(): void;
-	openLaterPicker(threadId: string, subject: string): void;
+	openLaterPicker(threadId: string, subject: string, seen: SeenThread | null): void;
 }
 
 interface ShowLabelPickerOptions {
@@ -67,14 +75,15 @@ interface HandleKeydownOptions {
 	hideModal(): void;
 	isReplyFocused(): boolean;
 	threadId: string | null;
+	seen: SeenThread | null;
 	/** Delete is only offered for threads in the inbox, as its Undo puts the thread back there. */
 	inInbox: boolean;
 }
 
 interface ThreadActionController {
-	deleteThread(threadId: string): Promise<{ ok: boolean; reason?: string } | undefined>;
-	archiveThread(threadId: string): Promise<{ ok: boolean; reason?: string } | undefined>;
-	markThreadAsSpam(threadId: string): Promise<{ ok: boolean; reason?: string } | undefined>;
+	deleteThread(threadId: string, seen: SeenThread | null): Promise<{ ok: boolean; reason?: string } | undefined>;
+	archiveThread(threadId: string, seen: SeenThread | null): Promise<{ ok: boolean; reason?: string } | undefined>;
+	markThreadAsSpam(threadId: string, seen: SeenThread | null): Promise<{ ok: boolean; reason?: string } | undefined>;
 	markNotARealReply(threadId: string): Promise<{ ok: boolean; reason?: string } | undefined>;
 }
 
@@ -169,18 +178,21 @@ export function createThreadViewerController({
 	}
 	/**
 	 * Builds a thread-viewer action that runs `action` against the currently open
-	 * thread and closes the viewer only once the action reports success.
+	 * thread, closing the viewer unless `keepOpen`.
 	 */
-	function runCurrentThreadAction(
-		action: (threadId: string) => Promise<{ ok: boolean; reason?: string } | undefined>,
-		failureReason: string
+	function runCurrentThreadAction<O extends ThreadWithModal>(
+		action: (options: O) => Promise<{ ok: boolean; reason?: string } | undefined>,
+		failureReason: string,
+		keepOpen: (options: O) => boolean = () => false,
 	) {
-		return async function(options: ThreadWithModal) {
+		return async function(options: O) {
 			try {
 				// The action removes the row right away, so close the modal now rather than after the
 				// server responds; a failure brings the row back and is reported through the messenger.
-				const pending = action(options.threadId ?? '');
-				options.hideModal();
+				const pending = action(options);
+				if (!keepOpen(options)) {
+					options.hideModal();
+				}
 				return await pending;
 			} catch (error) {
 				showError(error);
@@ -190,6 +202,19 @@ export function createThreadViewerController({
 				};
 			}
 		};
+	}
+
+	/** Such an action, which takes the thread out of the inbox. */
+	function runLeaveInboxAction(
+		action: (threadId: string, seen: SeenThread | null) => Promise<{ ok: boolean; reason?: string } | undefined>,
+		failureReason: string,
+	) {
+		return runCurrentThreadAction<SeenThreadWithModal>(
+			({ threadId, seen }) => action(threadId ?? '', seen),
+			failureReason,
+			// Nothing is sent before a message is shown, so the viewer stays for another try.
+			({ seen }) => seen === null,
+		);
 	}
 	return {
 		async openThread(options: OpenThreadOptions) {
@@ -287,23 +312,23 @@ export function createThreadViewerController({
 			);
 		},
 
-		deleteCurrentThread: runCurrentThreadAction(
-			(threadId) => threadActionController.deleteThread(threadId),
+		deleteCurrentThread: runLeaveInboxAction(
+			(threadId, seen) => threadActionController.deleteThread(threadId, seen),
 			'delete-failed'
 		),
 
-		archiveCurrentThread: runCurrentThreadAction(
-			(threadId) => threadActionController.archiveThread(threadId),
+		archiveCurrentThread: runLeaveInboxAction(
+			(threadId, seen) => threadActionController.archiveThread(threadId, seen),
 			'archive-failed'
 		),
 
-		markCurrentThreadAsSpam: runCurrentThreadAction(
-			(threadId) => threadActionController.markThreadAsSpam(threadId),
+		markCurrentThreadAsSpam: runLeaveInboxAction(
+			(threadId, seen) => threadActionController.markThreadAsSpam(threadId, seen),
 			'mark-spam-failed'
 		),
 
 		markCurrentThreadAsNotARealReply: runCurrentThreadAction(
-			(threadId) => threadActionController.markNotARealReply(threadId),
+			({ threadId }) => threadActionController.markNotARealReply(threadId ?? ''),
 			'not-a-real-reply-failed'
 		),
 
@@ -317,7 +342,7 @@ export function createThreadViewerController({
 				return false;
 			}
 			options.hideModal();
-			return options.openLaterPicker(options.threadId, options.subject || '');
+			return options.openLaterPicker(options.threadId, options.subject || '', options.seen);
 		},
 
 		viewOnGmail(options: ViewOnGmailOptions) {
@@ -336,6 +361,7 @@ export function createThreadViewerController({
 			}
 			await this.deleteCurrentThread({
 				threadId: options.threadId ?? '',
+				seen: options.seen,
 				hideModal: options.hideModal,
 			});
 		},

@@ -15,10 +15,17 @@ const DEFAULT_HIDDEN_ON = 1459135641259;
 
 const SHUFFLE_PERIOD = 60 * 60 * 1000; //1 hour in milliseconds
 
-/** What a hide-until is looked up by. */
-export interface ThreadKey {
-	threadId: string;
+/** When a thread's messages arrived, in milliseconds since the epoch. */
+export interface ThreadTimes {
+	/** The newest message. */
 	lastUpdated: number;
+	/** The newest message that canBeUnseen, or null if there is none. */
+	lastReceived: number | null;
+}
+
+/** What a hide-until is looked up by. */
+export interface ThreadKey extends ThreadTimes {
+	threadId: string;
 }
 
 /** What the comparator ranks a thread by. */
@@ -32,16 +39,19 @@ export interface ThreadSortInfo extends ThreadKey {
  *    {"type":"timestamp","value":"1455501600000", "hiddenOn":1459104449187}
  *    OR
  *    {"type":"when-i-have-time","hiddenOn":1459104449187}
+ *
+ * seenThrough is when the newest message the user had seen arrived; records
+ * without it predate it, or were made by a client that didn't say.
  */
 export type HideUntilRecord =
-	| {type: 'timestamp'; value: string | number; hiddenOn?: number}
-	| {type: 'when-i-have-time'; hiddenOn: number};
+	| {type: 'timestamp'; value: string | number; hiddenOn?: number; seenThrough?: number}
+	| {type: 'when-i-have-time'; hiddenOn: number; seenThrough?: number};
 
 export type HideUntil =
 	/** The thread was never hidden. */
 	| {readonly type: 'none'}
-	| {readonly type: 'timestamp'; readonly value: string | number; readonly hiddenOn: number}
-	| {readonly type: 'when-i-have-time'; readonly hiddenOn: number};
+	| {readonly type: 'timestamp'; readonly value: string | number; readonly hiddenOn: number; readonly seenThrough?: number}
+	| {readonly type: 'when-i-have-time'; readonly hiddenOn: number; readonly seenThrough?: number};
 
 const NEVER_HIDDEN: HideUntil = {type: 'none'};
 
@@ -57,6 +67,10 @@ export function hideUntilFromRecord(record: HideUntilRecord | undefined): HideUn
 	if (!record) {
 		return NEVER_HIDDEN;
 	}
+	if (record.seenThrough !== undefined && typeof record.seenThrough !== 'number') {
+		throw invalidRecord('seenThrough must be a number', record);
+	}
+	const seenThrough = record.seenThrough === undefined ? {} : {seenThrough: record.seenThrough};
 	switch (record.type) {
 		case 'timestamp':
 			if (typeof record.value !== 'string' && typeof record.value !== 'number') {
@@ -65,12 +79,12 @@ export function hideUntilFromRecord(record: HideUntilRecord | undefined): HideUn
 			if (record.hiddenOn && typeof record.hiddenOn !== 'number') {
 				throw invalidRecord('hiddenOn must be a number', record);
 			}
-			return {type: 'timestamp', value: record.value, hiddenOn: record.hiddenOn ?? DEFAULT_HIDDEN_ON};
+			return {type: 'timestamp', value: record.value, hiddenOn: record.hiddenOn ?? DEFAULT_HIDDEN_ON, ...seenThrough};
 		case 'when-i-have-time':
 			if (typeof record.hiddenOn !== 'number') {
 				throw invalidRecord('hiddenOn must be a number', record);
 			}
-			return {type: 'when-i-have-time', hiddenOn: record.hiddenOn};
+			return {type: 'when-i-have-time', hiddenOn: record.hiddenOn, ...seenThrough};
 		default:
 			record satisfies never;
 			throw invalidRecord('unknown type', record);
@@ -78,16 +92,19 @@ export function hideUntilFromRecord(record: HideUntilRecord | undefined): HideUn
 }
 
 /**
- * Whether the thread got a new message since it was hidden (or was never
- * hidden), which puts it back among new threads.
+ * Whether the thread has news since it was hidden (or was never hidden), which
+ * puts it back among new threads: any message after the hide, or one from
+ * someone else that the user hadn't seen when hiding it, however early it
+ * arrived. My own reply that only shows up after the hide is neither.
  */
-export function isUpdatedSince(hideUntil: HideUntil, threadLastUpdated: number): boolean {
+export function isUpdatedSince(hideUntil: HideUntil, {lastUpdated, lastReceived}: ThreadTimes): boolean {
 	switch (hideUntil.type) {
 		case 'none':
 			return true;
 		case 'timestamp':
 		case 'when-i-have-time':
-			return threadLastUpdated > hideUntil.hiddenOn;
+			return lastUpdated > hideUntil.hiddenOn
+				|| (hideUntil.seenThrough !== undefined && lastReceived !== null && lastReceived > hideUntil.seenThrough);
 	}
 }
 
@@ -104,9 +121,9 @@ export function isWhenIHaveTime(hideUntil: HideUntil): boolean {
  * 'when-i-have-time' if it should be shown, but at a low priority.
  * 'hidden' if it should not be shown.
  */
-export function visibilityOf(hideUntil: HideUntil, threadLastUpdated: number, now: number): Visibility {
-	if (hideUntil.type === 'none' || isUpdatedSince(hideUntil, threadLastUpdated)) {
-		return now - threadLastUpdated > MESSAGE_IS_STALE_AFTER ? 'stale' : 'updated';
+export function visibilityOf(hideUntil: HideUntil, thread: ThreadTimes, now: number): Visibility {
+	if (hideUntil.type === 'none' || isUpdatedSince(hideUntil, thread)) {
+		return now - thread.lastUpdated > MESSAGE_IS_STALE_AFTER ? 'stale' : 'updated';
 	}
 	switch (hideUntil.type) {
 		case 'timestamp':
@@ -181,7 +198,7 @@ export function hideUntilComparator(
 	// threads, so it sorts as if never hidden.
 	const sortingHideUntilFor = (thread: ThreadSortInfo): HideUntil => {
 		const hideUntil = hideUntilFor(thread);
-		return isUpdatedSince(hideUntil, thread.lastUpdated) ? NEVER_HIDDEN : hideUntil;
+		return isUpdatedSince(hideUntil, thread) ? NEVER_HIDDEN : hideUntil;
 	};
 
 	return (a, b) => {

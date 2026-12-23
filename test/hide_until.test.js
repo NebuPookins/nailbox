@@ -234,9 +234,9 @@ test('never-hidden threads sort by most recent update', () => {
 
 test('a snooze recorded without hiddenOn, with a string value, is visible once it expires', () => {
 	const hideUntilJson = {old: {type: 'timestamp', value: '1'}};
-	const hideUntil = new HideUntilData(hideUntilJson).get({threadId: 'old', lastUpdated: 2});
+	const hideUntil = new HideUntilData(hideUntilJson).get({threadId: 'old', lastUpdated: 2, lastReceived: 2});
 
-	assert.equal(visibilityOf(hideUntil, 2, 3), 'visible');
+	assert.equal(visibilityOf(hideUntil, {lastUpdated: 2, lastReceived: 2}, 3), 'visible');
 });
 
 const CANDIDATE_IDS = Array.from({length: 50}, (_, i) => `18c2f0a1b2c3d4${i.toString(16).padStart(2, '0')}`);

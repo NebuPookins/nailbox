@@ -10,6 +10,7 @@ export function thread(threadId, overrides = {}) {
 		senders: [{ name: `Sender ${threadId}`, email: `${threadId}@example.com` }],
 		receivers: [],
 		lastUpdated: NOW - HOUR,
+		lastReceived: overrides.lastUpdated ?? NOW - HOUR,
 		subject: `Subject ${threadId}`,
 		snippet: null,
 		messageIds: [`m-${threadId}`],

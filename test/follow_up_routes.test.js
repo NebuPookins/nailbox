@@ -136,11 +136,11 @@ test('Done on a thread awaiting a reply keeps it cached with fresh labels and ta
 	});
 	const res = createFakeResponse();
 
-	await handlerFor(app, 'archive')({ params: ['abc123'] }, res);
+	await handlerFor(app, 'archive')({ params: ['abc123'], body: { seenMessageIds: ['m1'] } }, res);
 
 	assert.equal(res.statusCode, 200);
 	assert.equal(deleteCalled, false);
-	assert.deepEqual(gmailPaths, ['/threads/abc123/modify', '/threads/abc123']);
+	assert.deepEqual(gmailPaths, ['/threads/abc123', '/threads/abc123/modify', '/threads/abc123']);
 	assert.deepEqual(savedPayloads.map((payload) => payload.id), ['abc123']);
 	assert.deepEqual(bundles.data.b1.threadIds, ['def456', 'ghi789']);
 });

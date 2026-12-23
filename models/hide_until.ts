@@ -26,25 +26,29 @@ export class HideUntilData {
 	/**
 	 * @param threadId [String]
 	 * @param timestamp [Number] Milliseconds since the epoch.
+	 * @param seenThrough when the newest message the user had seen arrived, if known.
 	 * @return [Promise<void>] lets you know when it has finished saving.
 	 */
-	hideUntilTimestamp(threadId: string, timestamp: number): Promise<unknown> {
+	hideUntilTimestamp(threadId: string, timestamp: number, seenThrough?: number): Promise<unknown> {
 		this._jsonData[threadId] = {
 			type: 'timestamp',
 			value: timestamp,
-			hiddenOn: Date.now()
+			hiddenOn: Date.now(),
+			...(seenThrough === undefined ? {} : {seenThrough})
 		};
 		return this.save();
 	}
 
 	/**
 	 * @param threadId [String]
+	 * @param seenThrough when the newest message the user had seen arrived, if known.
 	 * @return [Promise<void>] lets you know when it has finished saving.
 	 */
-	hideUntilIHaveTime(threadId: string): Promise<unknown> {
+	hideUntilIHaveTime(threadId: string, seenThrough?: number): Promise<unknown> {
 		this._jsonData[threadId] = {
 			type: 'when-i-have-time',
-			hiddenOn: Date.now()
+			hiddenOn: Date.now(),
+			...(seenThrough === undefined ? {} : {seenThrough})
 		};
 		return this.save();
 	}

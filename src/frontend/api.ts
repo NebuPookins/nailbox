@@ -1,5 +1,6 @@
 import type { Mailbox } from '../shared/mailbox.js';
 import type { GroupingRulesConfig } from '../shared/types/grouping_rules.js';
+import type { SeenThread } from './seen_thread.js';
 import { z } from 'zod';
 import { RENDER_MODES, type RenderMode } from '../server/types/config.js';
 
@@ -109,8 +110,8 @@ const followUpSchema = z.discriminatedUnion('kind', [
 ]);
 
 const setHideUntilSchema = z.discriminatedUnion('type', [
-	z.object({type: z.literal('timestamp'), value: z.union([z.string(), z.number()]), hiddenOn: z.number()}),
-	z.object({type: z.literal('when-i-have-time'), hiddenOn: z.number()}),
+	z.object({type: z.literal('timestamp'), value: z.union([z.string(), z.number()]), hiddenOn: z.number(), seenThrough: z.number().optional()}),
+	z.object({type: z.literal('when-i-have-time'), hiddenOn: z.number(), seenThrough: z.number().optional()}),
 ]);
 
 const mailboxSchema: z.ZodType<Mailbox> = z.object({
@@ -119,6 +120,7 @@ const mailboxSchema: z.ZodType<Mailbox> = z.object({
 		senders: z.array(personSchema),
 		receivers: z.array(personSchema),
 		lastUpdated: z.number(),
+		lastReceived: z.number().nullable(),
 		subject: z.string(),
 		snippet: z.string().nullable(),
 		messageIds: z.array(z.string()),
@@ -218,6 +220,13 @@ const notARealReplyResponseSchema = z.object({
 	messageIds: z.array(z.string()),
 });
 
+/** Which members of a bundle left the inbox, were kept as unseen, or failed. */
+const bundleRemovalResponseSchema = z.object({
+	threadIds: z.array(z.string()),
+	skippedThreadIds: z.array(z.string()),
+	failedThreadIds: z.array(z.string()),
+});
+
 /** What a move did that its undo must reverse. */
 const moveThreadResponseSchema = z.object({
 	addedLabelIds: z.array(z.string()),
@@ -233,6 +242,7 @@ type LabelsResponse = z.infer<typeof labelsResponseSchema>;
 type SendMessageResponse = z.infer<typeof sendMessageResponseSchema>;
 type SyncThreadsResponse = z.infer<typeof syncThreadsResponseSchema>;
 export type NotARealReplyResponse = z.infer<typeof notARealReplyResponseSchema>;
+export type BundleRemovalResponse = z.infer<typeof bundleRemovalResponseSchema>;
 export type MoveThreadResponse = z.infer<typeof moveThreadResponseSchema>;
 export type ThreadDataResponse = z.infer<typeof threadDataResponseSchema>;
 export type EmailSummaryResponse = NonNullable<z.infer<typeof threadMessageSchema>['summary']>;
@@ -275,21 +285,33 @@ async function request(url: string, options: RequestOptions = {}): Promise<Resul
 	return { ok: true, value: responseBody };
 }
 
+type SeenMessageIds = SeenThread['messageIds'];
+type SeenMessageIdsByThreadId = Readonly<Record<string, SeenMessageIds>>;
+
+/** A request that takes a bundle's members out of the inbox. */
+async function removeBundleFromInbox(url: string, body: object): Promise<Result<BundleRemovalResponse>> {
+	const result = await request(url, {body: JSON.stringify(body), method: 'POST'});
+	if (!result.ok) return result;
+	const parseResult = bundleRemovalResponseSchema.safeParse(result.value);
+	if (!parseResult.success) {
+		console.error('The server sent an unexpected response', { url, response: result.value }, parseResult.error);
+		return { ok: false, error: new Error(parseResult.error.message) };
+	}
+	return { ok: true, value: parseResult.data };
+}
+
 export function createAppApi() {
 	return {
-		addLabelToBundle(bundleId: string, labelId: string): Promise<Result<JsonValue>> {
-			return request(`/api/bundles/${bundleId}/label`, {
-				body: JSON.stringify({labelId}),
-				method: 'POST',
-			});
+		addLabelToBundle(bundleId: string, labelId: string, seenMessageIdsByThreadId: SeenMessageIdsByThreadId): Promise<Result<BundleRemovalResponse>> {
+			return removeBundleFromInbox(`/api/bundles/${bundleId}/label`, {labelId, seenMessageIdsByThreadId});
 		},
-		archiveBundle(bundleId: string): Promise<Result<JsonValue>> {
-			return request(`/api/bundles/${bundleId}/archive`, {
-				method: 'POST',
-			});
+		archiveBundle(bundleId: string, seenMessageIdsByThreadId: SeenMessageIdsByThreadId): Promise<Result<BundleRemovalResponse>> {
+			return removeBundleFromInbox(`/api/bundles/${bundleId}/archive`, {seenMessageIdsByThreadId});
 		},
-		archiveThread(threadId: string): Promise<Result<JsonValue>> {
+		/** Fails if the thread has a message that isn't in seenMessageIds, as do deleteThread, markThreadAsSpam and moveThreadToLabel. */
+		archiveThread(threadId: string, seenMessageIds: SeenMessageIds): Promise<Result<JsonValue>> {
 			return request(`/api/threads/${threadId}/archive`, {
+				body: JSON.stringify({seenMessageIds}),
 				method: 'POST',
 			});
 		},
@@ -323,9 +345,10 @@ export function createAppApi() {
 				method: 'PUT',
 			});
 		},
-		hideBundle(bundleId: string, hideUntil: HideUntilValue): Promise<Result<JsonValue>> {
+		/** seenThroughByThreadId holds each member's lastUpdated as the user saw it. */
+		hideBundle(bundleId: string, hideUntil: HideUntilValue, seenThroughByThreadId: Readonly<Record<string, number>>): Promise<Result<JsonValue>> {
 			return request(`/api/bundles/${bundleId}/hideUntil`, {
-				body: JSON.stringify(hideUntil),
+				body: JSON.stringify({...hideUntil, seenThroughByThreadId}),
 				method: 'PUT',
 			});
 		},
@@ -344,8 +367,9 @@ export function createAppApi() {
 				}
 			});
 		},
-		deleteThread(threadId: string): Promise<Result<JsonValue>> {
+		deleteThread(threadId: string, seenMessageIds: SeenMessageIds): Promise<Result<JsonValue>> {
 			return request(`/api/threads/${threadId}/trash`, {
+				body: JSON.stringify({seenMessageIds}),
 				method: 'POST',
 			});
 		},
@@ -391,9 +415,10 @@ export function createAppApi() {
 					: {ok: false, error: new Error(parseResult.error.message)};
 			});
 		},
-		hideThread(threadId: string, hideUntil: HideUntilValue): Promise<Result<JsonValue>> {
+		/** seenThrough is the thread's lastUpdated as the user saw it, or null if unknown. */
+		hideThread(threadId: string, hideUntil: HideUntilValue, seenThrough: number | null): Promise<Result<JsonValue>> {
 			return request(`/api/threads/${threadId}/hideUntil`, {
-				body: JSON.stringify(hideUntil),
+				body: JSON.stringify(seenThrough === null ? hideUntil : {...hideUntil, seenThrough}),
 				method: 'PUT',
 			});
 		},
@@ -476,8 +501,9 @@ export function createAppApi() {
 				}
 			});
 		},
-		markThreadAsSpam(threadId: string): Promise<Result<JsonValue>> {
+		markThreadAsSpam(threadId: string, seenMessageIds: SeenMessageIds): Promise<Result<JsonValue>> {
 			return request(`/api/threads/${threadId}/spam`, {
+				body: JSON.stringify({seenMessageIds}),
 				method: 'POST',
 			});
 		},
@@ -507,9 +533,9 @@ export function createAppApi() {
 			});
 		},
 		/** Resolves to what the move did, for unmoveThread to undo it. */
-		moveThreadToLabel(threadId: string, labelId: string): Promise<Result<MoveThreadResponse>> {
+		moveThreadToLabel(threadId: string, labelId: string, seenMessageIds: SeenMessageIds): Promise<Result<MoveThreadResponse>> {
 			return request(`/api/threads/${threadId}/move`, {
-				body: JSON.stringify({labelId}),
+				body: JSON.stringify({labelId, seenMessageIds}),
 				method: 'POST',
 			}).then(result => {
 				if (!result.ok) return result;

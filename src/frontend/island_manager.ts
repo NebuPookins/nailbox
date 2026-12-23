@@ -5,6 +5,7 @@ import type { ThreadRowItem } from '../shared/types/thread.js';
 import type { ThreadListView } from '../shared/mailbox.js';
 import type { GroupingRulesConfig } from '../shared/types/grouping_rules.js';
 import type { HideUntilValue } from './api.js';
+import type { SeenBundle, SeenThread } from './seen_thread.js';
 import type { GroupingRulesDebugIsland } from './grouping_rules_debug_island.js';
 import type { SenderRuleIsland } from './sender_rule_island.js';
 
@@ -17,7 +18,7 @@ interface LabelData {
 }
 
 interface ThreadActionController {
-	moveThreadToLabel(threadId: string, labelId: string): Promise<{ ok: boolean } | undefined>;
+	moveThreadToLabel(threadId: string, labelId: string, seen: SeenThread | null): Promise<{ ok: boolean } | undefined>;
 }
 
 interface GroupingRulesIsland {
@@ -45,8 +46,8 @@ interface LaterPickerIsland {
 }
 
 interface LabelPickerIsland {
-	open(opts: { labels?: LabelData[]; threadId?: string | null }): void;
-	openForBundle(opts: { labels?: LabelData[]; bundleId: string }): void;
+	open(opts: { labels?: LabelData[]; threadId?: string | null; seen: SeenThread | null }): void;
+	openForBundle(opts: { labels?: LabelData[]; bundleId: string; seen: SeenBundle }): void;
 	setLabels(labels: LabelData[]): void;
 	clear(): void;
 }
@@ -66,7 +67,7 @@ interface FrontendApi {
 	mountGroupingRulesDebugIsland?(opts: { container: Element; showModal: () => void; hideModal: () => void }): GroupingRulesDebugIsland;
 	mountSenderRulePicker?(opts: { container: Element; showModal: () => void; hideModal: () => void; onSaved: () => void }): SenderRuleIsland;
 	mountLaterPickerIsland?(opts: { container: Element; notify: Notify; onDismiss?: () => void }): LaterPickerIsland;
-	mountLabelPickerIsland?(opts: { container: Element; notify: Notify; onDismiss?: () => void; onMoveThread?: (threadId: string, labelId: string) => Promise<{ ok: boolean } | undefined>; onMoveBundle?: (bundleId: string, labelId: string) => Promise<void> }): LabelPickerIsland;
+	mountLabelPickerIsland?(opts: { container: Element; notify: Notify; onDismiss?: () => void; onMoveThread?: (threadId: string, labelId: string, seen: SeenThread | null) => Promise<{ ok: boolean } | undefined>; onMoveBundle?: (bundleId: string, labelId: string, seen: SeenBundle) => Promise<void> }): LabelPickerIsland;
 	mountThreadListIsland?(opts: {
 		container: Element;
 		onAddSenderRule: (senderEmail: string) => void;
@@ -160,7 +161,7 @@ export function createIslandManager({
 	onGroupingRulesSaved?(): Promise<void>;
 	onOpenLaterPickerForBundle(payload: BundleLaterPickerPayload): void;
 	onOpenLabelPickerForBundle(payload: BundleLaterPickerPayload): void;
-	onMoveBundle(bundleId: string, labelId: string): Promise<void>;
+	onMoveBundle(bundleId: string, labelId: string, seen: SeenBundle): Promise<void>;
 	onUngroup(bundleId: string): void;
 	onDebugGrouping(item: ThreadRowItem): void;
 	onAddSenderRule(senderEmail: string): void;
@@ -321,11 +322,11 @@ export function createIslandManager({
 			container: labelPickerRoot,
 			notify: createLabelPickerNotify(),
 			onDismiss: hideLabelPicker,
-			onMoveThread: function(threadId, labelId) {
-				return threadActionController.moveThreadToLabel(threadId, labelId);
+			onMoveThread: function(threadId, labelId, seen) {
+				return threadActionController.moveThreadToLabel(threadId, labelId, seen);
 			},
-			onMoveBundle: function(bundleId, labelId) {
-				return onMoveBundle(bundleId, labelId);
+			onMoveBundle: function(bundleId, labelId, seen) {
+				return onMoveBundle(bundleId, labelId, seen);
 			},
 		});
 		return {

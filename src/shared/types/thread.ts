@@ -14,6 +14,8 @@ export interface ThreadSummaryDto {
 	senders: PersonDto[];
 	receivers: PersonDto[];
 	lastUpdated: number;
+	/** When the newest message that canBeUnseen arrived, or null if there is none. */
+	lastReceived: number | null;
 	subject: string;
 	snippet: string | null;
 	messageIds: string[];

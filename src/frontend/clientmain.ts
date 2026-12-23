@@ -14,8 +14,8 @@ import { createThreadUpdatesSocket } from './thread_updates_socket.js';
 import { type ThreadOpenPayload } from './thread_grouping.js';
 import type { GroupingRulesConfig } from '../shared/types/grouping_rules.js';
 import { createThreadListStore } from './thread_list_store.js';
-import { bundleThreadIds, inboxBundleThreadIds, type MailboxAction } from '../shared/mailbox_actions.js';
-import type { SetHideUntil, ThreadListView } from '../shared/mailbox.js';
+import type { ThreadListView } from '../shared/mailbox.js';
+import type { SeenThread } from './seen_thread.js';
 import { newBundleId } from '../shared/bundle_id.js';
 import type { Result, ThreadDataResponse } from './api.js';
 import type { LabelResponse, HideUntilValue, AppApi } from './api.js';
@@ -263,12 +263,8 @@ function renderSetupNeededState(message?: string): void {
 		});
 	}
 
-	/** The hide-until as of now, the moment the user chose it. */
-	function hideUntilFromNow(value: HideUntilValue): SetHideUntil {
-		return { ...value, hiddenOn: Date.now() };
-	}
-
-	function showLaterPicker(threadId: string, subject: string): boolean {
+	/** seen is what the user saw of the thread where they asked for the picker. */
+	function showLaterPicker(threadId: string, subject: string, seen: SeenThread | null): boolean {
 		var islandState = islands.ensureLaterPickerIsland();
 		if (!threadId) {
 			messengerGetter().error('Missing thread id.');
@@ -281,19 +277,7 @@ function renderSetupNeededState(message?: string): void {
 		laterPicker.querySelector('.modal-title')!.textContent = subject || '';
 		islandState.instance.open({
 			onHideThread: async function(selectedThreadId: string, hideUntil: HideUntilValue) {
-				var updateMsg = messengerGetter().info('Hiding thread ' + selectedThreadId + '.');
-				const result = await threadList.run(
-					[{ type: 'hide', threadIds: [selectedThreadId], hideUntil: hideUntilFromNow(hideUntil) }],
-					function() { return appApi.hideThread(selectedThreadId, hideUntil); },
-				);
-				if (!result.ok) {
-					updateMsg.update({ type: 'error', message: result.error.message || 'Failed to hide thread.' });
-					return;
-				}
-				updateMsg.update({
-					type: 'success',
-					message: 'Successfully hid thread ' + selectedThreadId + '.'
-				});
+				await threadActionController.hideThread(selectedThreadId, hideUntil, seen?.lastUpdated ?? null);
 			},
 			threadId: threadId
 		});
@@ -315,6 +299,7 @@ function renderSetupNeededState(message?: string): void {
 		islandState.instance.openForBundle({
 			labels: islands.buildLabelPickerLabels(),
 			bundleId: bundleId,
+			seen: threadActionController.seenInBundle(bundleId),
 		});
 		showModal(labelPicker);
 		return false;
@@ -340,23 +325,11 @@ function renderSetupNeededState(message?: string): void {
 			return false;
 		}
 		laterPicker.querySelector('.modal-title')!.textContent = 'Bundle';
+		const seen = threadActionController.seenInBundle(bundleId);
 		islandState.instance.openForBundle({
 			bundleId: bundleId,
 			onHideBundle: async function(selectedBundleId: string, hideUntil: HideUntilValue) {
-				var updateMsg = messengerGetter().info('Hiding bundle ' + selectedBundleId + '.');
-				const mailbox = threadList.mailbox();
-				const result = await threadList.run(
-					mailbox === null ? [] : [{ type: 'hide', threadIds: bundleThreadIds(mailbox, selectedBundleId), hideUntil: hideUntilFromNow(hideUntil) }],
-					function() { return appApi.hideBundle(selectedBundleId, hideUntil); },
-				);
-				if (!result.ok) {
-					updateMsg.update({ type: 'error', message: result.error.message || 'Failed to hide bundle.' });
-					return;
-				}
-				updateMsg.update({
-					type: 'success',
-					message: 'Bundle hidden.'
-				});
+				await threadActionController.hideBundle(selectedBundleId, hideUntil, seen);
 			},
 		});
 		showModal(laterPicker);
@@ -457,21 +430,8 @@ function renderSetupNeededState(message?: string): void {
 		onGroupingRulesSaved: loadGroupingRules,
 		onOpenLaterPickerForBundle: function(bundleSummary) { showLaterPickerForBundle(bundleSummary.bundleId); },
 		onOpenLabelPickerForBundle: function(bundleSummary) { showLabelPickerForBundle(bundleSummary.bundleId); },
-		onMoveBundle: async function(bundleId: string, labelId: string) {
-			var updateMsg = messengerGetter().info('Labeling bundle ' + bundleId + '...');
-			const mailbox = threadList.mailbox();
-			const actions: MailboxAction[] = mailbox === null
-				? []
-				: [{ type: 'leave-inbox', threadIds: inboxBundleThreadIds(mailbox, bundleId), to: { kind: 'label', labelId } }];
-			const result = await threadList.run(actions, function() { return appApi.addLabelToBundle(bundleId, labelId); });
-			if (!result.ok) {
-				updateMsg.update({ type: 'error', message: result.error.message || 'Failed to label bundle.' });
-				return;
-			}
-			updateMsg.update({
-				type: 'success',
-				message: 'Bundle labeled and removed from inbox.'
-			});
+		onMoveBundle: async function(bundleId, labelId, seen) {
+			await threadActionController.labelBundle(bundleId, labelId, seen);
 		},
 		onDebugGrouping: function(item) {
 			var debugIslandState = islands.ensureGroupingRulesDebugIsland();
@@ -607,11 +567,12 @@ function renderSetupNeededState(message?: string): void {
 			return threadViewerController.showLaterPicker({
 				threadId: opts.threadId,
 				subject: opts.subject,
+				seen: opts.seen,
 				hideModal: opts.hideModal,
 				openLaterPicker: showLaterPicker,
 			});
 		},
-		onOpenLabelPicker: function({ threadId, subject, hideThreadViewer }) {
+		onOpenLabelPicker: function({ threadId, subject, seen, hideThreadViewer }) {
 			return threadActionController.switchFromThreadViewerToLabelPicker({
 				threadId: threadId,
 				subject: subject,
@@ -622,6 +583,7 @@ function renderSetupNeededState(message?: string): void {
 						islandState.instance.open({
 							labels: islands.buildLabelPickerLabels(),
 							threadId: tid,
+							seen: seen,
 						});
 					}
 				},
@@ -645,6 +607,7 @@ function renderSetupNeededState(message?: string): void {
 	}
 	var threadListController = createThreadListController({
 		openLabelPicker: function(threadSummary) {
+			const seen = threadActionController.seenInList(threadSummary.threadId);
 			return threadActionController.openLabelPicker({
 				threadId: threadSummary.threadId,
 				subject: threadSummary.subject,
@@ -653,7 +616,8 @@ function renderSetupNeededState(message?: string): void {
 					if (islandState) {
 						islandState.instance.open({
 							labels: islands.buildLabelPickerLabels(),
-							threadId: threadId
+							threadId: threadId,
+							seen: seen
 						});
 					}
 				},
@@ -665,7 +629,9 @@ function renderSetupNeededState(message?: string): void {
 				}
 			});
 		},
-		openLaterPicker: showLaterPicker,
+		openLaterPicker: function(threadId, subject) {
+			showLaterPicker(threadId, subject, threadActionController.seenInList(threadId));
+		},
 		openLaterPickerForBundle: function(bundleSummary) { showLaterPickerForBundle(bundleSummary.bundleId); },
 		openThreadViewer,
 		reportError: function(error: unknown) {
@@ -686,6 +652,7 @@ function renderSetupNeededState(message?: string): void {
 		threadViewerController,
 		islands,
 		getThreadViewerThreadId,
+		getThreadViewerSeen: function() { return threadViewerIsland ? threadViewerIsland.getSeen() : null; },
 		isThreadViewerThreadInInbox,
 		clearThreadViewerState,
 		messengerGetter,

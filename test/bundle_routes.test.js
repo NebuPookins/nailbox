@@ -107,12 +107,18 @@ test('Archive all only archives the bundle members in the inbox', async () => {
 		},
 		threadService: {isThreadAwaitingReply: async () => false},
 		async withGmailApi(_res, callback) {
-			return callback(async ({path}) => { modifiedPaths.push(path); return {}; });
+			return callback(async ({method, path}) => {
+				if (method === undefined) {
+					return {messages: [{id: 'm1', labelIds: ['INBOX']}]};
+				}
+				modifiedPaths.push(path);
+				return {};
+			});
 		},
 	});
 	const res = createFakeResponse();
 
-	await findHandler(app, 'POST', '/api/bundles/:bundleId/archive')({params: {bundleId: 'bundle-1'}}, res);
+	await findHandler(app, 'POST', '/api/bundles/:bundleId/archive')({params: {bundleId: 'bundle-1'}, body: {seenMessageIdsByThreadId: {one: ['m1'], three: ['m1']}}}, res);
 
 	assert.equal(res.statusCode, 200);
 	assert.deepEqual(modifiedPaths.sort(), ['/threads/one/modify', '/threads/three/modify']);

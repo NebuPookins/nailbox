@@ -3,9 +3,15 @@ import util from 'util';
 import type {Application, Request, Response} from 'express';
 
 import {settleThreadAfterLeavingInbox} from '../services/inbox_removal.js';
+import {checkSeenThread, refreshRefusedThread} from '../services/unseen_refusal.js';
 import {isBundleId} from '../../shared/bundle_id.js';
 import {isInInbox} from '../../shared/labels.js';
-import {normalizeGmailMoveThreadDto, normalizeHideUntilDto} from '../validation/contracts.js';
+import {
+	normalizeBundleSeenMessageIdsDto,
+	normalizeBundleSeenThroughDto,
+	normalizeGmailMoveThreadDto,
+	normalizeHideUntilDto,
+} from '../validation/contracts.js';
 
 function validateBundleThreadIds(value: unknown): {threadIds?: string[]; humanErrorMessage?: string} {
 	if (!value || !Array.isArray((value as {threadIds?: unknown}).threadIds)) {
@@ -50,47 +56,97 @@ export default function registerBundleRoutes(app: Application, dependencies: any
 		return bundle.threadIds.filter((_threadId, index) => inInbox[index]);
 	}
 
+	type MemberAttempt =
+		| {kind: 'left'; threadId: string}
+		| {kind: 'unseen'; threadId: string}
+		| {kind: 'failed'; threadId: string; error: unknown};
+
 	/**
 	 * Runs the Gmail change on each of the bundle's inbox members, then
-	 * updates the cache for each; the members leave the bundle, which
-	 * dissolves once fewer than 2 remain. Responds 200, or 500 if a member's
-	 * cached copy couldn't be updated.
+	 * updates the cache for those it took out of the inbox; they leave the
+	 * bundle, which dissolves once fewer than 2 remain. A member with unseen
+	 * messages (see unseenMessageIds), or missing from seenByThreadId, is
+	 * skipped.
+	 *
+	 * Responds 200 with the ids of the members that left the inbox (threadIds),
+	 * were skipped (skippedThreadIds) and failed to change in Gmail
+	 * (failedThreadIds). If a change failed and none left the inbox, the
+	 * failure is thrown instead, as for any failed request.
 	 */
 	async function removeBundleMembersFromInbox(
 		res: Response,
 		bundle: {bundleId: string; threadIds: string[]},
 		describe: string,
 		modifyJson: {removeLabelIds: string[]; addLabelIds?: string[]},
+		seenByThreadId: ReadonlyMap<string, readonly string[]>,
 	): Promise<void> {
 		const threadIds = await inboxThreadIdsOf(bundle);
-		const outcomes = await withGmailApi(res, async (gmailRequest: any) => {
-			await Promise.all(threadIds.map((threadId) => {
-				logger.info(`${describe} thread ${threadId} (bundle ${bundle.bundleId}).`);
-				return gmailRequest({
-					method: 'POST',
-					path: `/threads/${threadId}/modify`,
-					json: modifyJson,
-				});
+		const unsent = threadIds.filter((threadId) => !seenByThreadId.has(threadId));
+		if (unsent.length > 0) {
+			logger.info(`${describe} bundle ${bundle.bundleId}: skipping thread(s) ${unsent.join(', ')}, as the client didn't say what it had seen of them.`);
+		}
+		const outcome = await withGmailApi(res, async (gmailRequest: any) => {
+			const attempts = await Promise.all(threadIds.flatMap((threadId) => {
+				const seenMessageIds = seenByThreadId.get(threadId);
+				if (seenMessageIds === undefined) {
+					return [];
+				}
+				return [(async (): Promise<MemberAttempt> => {
+					try {
+						const {unseen} = await checkSeenThread({gmailRequest, threadId, seenMessageIds, logger});
+						if (unseen.length > 0) {
+							return {kind: 'unseen', threadId};
+						}
+						logger.info(`${describe} thread ${threadId} (bundle ${bundle.bundleId}).`);
+						await gmailRequest({
+							method: 'POST',
+							path: `/threads/${threadId}/modify`,
+							json: modifyJson,
+						});
+						return {kind: 'left', threadId};
+					} catch (error) {
+						logger.error(`${describe} thread ${threadId} (bundle ${bundle.bundleId}) failed. modify=${JSON.stringify(modifyJson)} seen=${seenMessageIds.join(', ')} ${util.inspect(error)}`);
+						return {kind: 'failed', threadId, error};
+					}
+				})()];
 			}));
-			// One at a time, as each one saves the bundles file.
-			const settled: boolean[] = [];
-			for (const threadId of threadIds) {
-				settled.push(await settleThreadAfterLeavingInbox({
-					gmailRequest,
-					threadId,
-					bundles,
-					lastRefresheds,
-					threadRepository,
-					threadService,
-				}));
+			const idsOf = (kind: MemberAttempt['kind']): string[] => attempts.filter((attempt) => attempt.kind === kind).map((attempt) => attempt.threadId);
+			const left = idsOf('left');
+			const failure = attempts.find((attempt) => attempt.kind === 'failed');
+			if (failure !== undefined && left.length === 0) {
+				throw failure.error;
 			}
-			return settled;
+			const unseen = idsOf('unseen');
+			// One at a time, as each one may save the bundles file.
+			for (const threadId of unseen) {
+				await refreshRefusedThread({gmailRequest, threadId, lastRefresheds, threadRepository, threadService, bundles, logger});
+			}
+			for (const threadId of left) {
+				// The thread has left the inbox whether or not this succeeds, so a
+				// failure is only logged; the next sync brings the cache up to date.
+				try {
+					const settled = await settleThreadAfterLeavingInbox({
+						gmailRequest,
+						threadId,
+						bundles,
+						lastRefresheds,
+						threadRepository,
+						threadService,
+					});
+					if (!settled) {
+						logger.error(`${describe} thread ${threadId} (bundle ${bundle.bundleId}): changed in Gmail, but the cache couldn't be updated.`);
+					}
+				} catch (error) {
+					logger.error(`${describe} thread ${threadId} (bundle ${bundle.bundleId}): changed in Gmail, but updating the cache failed. ${util.inspect(error)}`);
+				}
+			}
+			return {threadIds: left, skippedThreadIds: [...unseen, ...unsent], failedThreadIds: idsOf('failed')};
 		});
-		if (outcomes == null) {
+		if (outcome == null) {
 			return;
 		}
 		notifyThreadsChanged?.('bundle-removed');
-		res.sendStatus(outcomes.every(Boolean) ? 200 : 500);
+		res.status(200).send(outcome);
 	}
 
 	app.get('/api/bundles', function(req: Request, res: Response) {
@@ -219,14 +275,15 @@ export default function registerBundleRoutes(app: Application, dependencies: any
 				return;
 			}
 			const hideUntil = normalizeHideUntilDto(req.body);
+			const seenThroughByThreadId = normalizeBundleSeenThroughDto(req.body);
 			await Promise.all(bundle.threadIds.map((threadId: string) => {
 				switch (hideUntil.type) {
 					case 'timestamp':
 						logger.info(`Hiding thread ${threadId} (bundle ${bundleId}) until timestamp ${hideUntil.value}.`);
-						return hideUntils.hideUntilTimestamp(threadId, hideUntil.value);
+						return hideUntils.hideUntilTimestamp(threadId, hideUntil.value, seenThroughByThreadId.get(threadId));
 					case 'when-i-have-time':
 						logger.info(`Hiding thread ${threadId} (bundle ${bundleId}) until I have time.`);
-						return hideUntils.hideUntilIHaveTime(threadId);
+						return hideUntils.hideUntilIHaveTime(threadId, seenThroughByThreadId.get(threadId));
 					default:
 						return Promise.resolve();
 				}
@@ -253,10 +310,11 @@ export default function registerBundleRoutes(app: Application, dependencies: any
 				return;
 			}
 			const {labelId} = normalizeGmailMoveThreadDto(req.body);
+			const {seenByThreadId} = normalizeBundleSeenMessageIdsDto(req.body);
 			await removeBundleMembersFromInbox(res, bundle, `Labeling with label ${labelId}`, {
 				removeLabelIds: ['INBOX', 'UNREAD'],
 				addLabelIds: [labelId],
-			});
+			}, seenByThreadId);
 		} catch (error) {
 			const err = error as Error & {code?: string};
 			if (err.code === 'INVALID_CONTRACT') {
@@ -276,8 +334,14 @@ export default function registerBundleRoutes(app: Application, dependencies: any
 				res.sendStatus(404);
 				return;
 			}
-			await removeBundleMembersFromInbox(res, bundle, 'Archiving', {removeLabelIds: ['INBOX']});
+			const {seenByThreadId} = normalizeBundleSeenMessageIdsDto(req.body);
+			await removeBundleMembersFromInbox(res, bundle, 'Archiving', {removeLabelIds: ['INBOX']}, seenByThreadId);
 		} catch (error) {
+			const err = error as Error & {code?: string};
+			if (err.code === 'INVALID_CONTRACT') {
+				res.status(400).send({humanErrorMessage: err.message});
+				return;
+			}
 			logger.error(util.inspect(error));
 			res.sendStatus(500);
 		}

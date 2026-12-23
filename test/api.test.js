@@ -22,7 +22,7 @@ function respondWith(t, body) {
 test('loadMailbox returns the mailbox the server sent', async (t) => {
 	const mailbox = {
 		threads: [{
-			threadId: 'a', senders: [{ name: 'Al' }], receivers: [], lastUpdated: 1, subject: 's', snippet: null,
+			threadId: 'a', senders: [{ name: 'Al' }], receivers: [], lastUpdated: 1, lastReceived: 1, subject: 's', snippet: null,
 			messageIds: ['m'], labelIds: ['INBOX'], totalTimeToReadSeconds: 1, recentMessageReadTimeSeconds: 1,
 			followUp: { kind: 'replied', raiseAt: 5, hiddenUntilRaisedIfNotReal: true },
 		}],

@@ -138,12 +138,12 @@ export function createThreadService(dependencies: {
 		const summaries: readonly ThreadSummaryFields[] = await repository.listThreadSummaries();
 		const followUpState = followUps.read();
 		return summaries.flatMap((summary) => {
-			const {threadId, lastUpdated} = summary;
+			const {threadId, lastUpdated, lastReceived} = summary;
 			try {
 				const followUp = followUpOf({threadId, facts: summary.followUpFacts, state: followUpState, businessDays: followUpBusinessDays});
 				return [{
 					thread: {...normalizeThreadSummaryFields(summary), followUp},
-					hideUntil: hideUntils.get({threadId, lastUpdated}),
+					hideUntil: hideUntils.get({threadId, lastUpdated, lastReceived}),
 				}];
 			} catch (error) {
 				logger.warn(`Couldn't add a thread to the mailbox. Skipping it and continuing. threadId=${threadId} followUpBusinessDays=${followUpBusinessDays} ${util.inspect(error)}`);

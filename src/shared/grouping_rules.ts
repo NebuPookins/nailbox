@@ -97,8 +97,8 @@ function starredFirst(a: ThreadRowItem, b: ThreadRowItem): number {
  * but is starred when any member is.
  */
 function sortKeyOf(item: ThreadRowItem): ThreadSortInfo {
-	const {threadId, lastUpdated} = item.type === 'bundle' ? representativeMember(item.memberThreads) : item;
-	return {threadId, lastUpdated, starred: item.starred};
+	const {threadId, lastUpdated, lastReceived} = item.type === 'bundle' ? representativeMember(item.memberThreads) : item;
+	return {threadId, lastUpdated, lastReceived, starred: item.starred};
 }
 
 /**

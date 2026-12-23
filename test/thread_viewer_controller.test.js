@@ -314,6 +314,7 @@ test('handleKeydown deletes the current thread on Delete when reply is not focus
 			return false;
 		},
 		threadId: 'thread-1',
+		seen: { messageIds: ['m1'], lastUpdated: 1 },
 		inInbox: true,
 	});
 
@@ -344,6 +345,7 @@ test('handleKeydown ignores Delete on a thread outside the inbox', async () => {
 			return false;
 		},
 		threadId: 'thread-1',
+		seen: { messageIds: ['m1'], lastUpdated: 1 },
 		inInbox: false,
 	});
 

@@ -395,7 +395,7 @@ function summary(threadId, overrides = {}) {
 		threadId,
 		senders: [{ name: 'Al', email: 'al@work.com' }],
 		receivers: [],
-		lastUpdated: 5,
+		lastUpdated: 5, lastReceived: 5,
 		subject: 'Subject',
 		snippet: null,
 		messageIds: ['m1'],

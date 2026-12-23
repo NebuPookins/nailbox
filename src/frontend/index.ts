@@ -10,6 +10,7 @@ import { mountSenderRuleIsland, type SenderRuleIsland } from './sender_rule_isla
 import { mountThreadListIsland } from './thread_list_island.js';
 import { mountThreadViewerIsland } from './thread_viewer_island.js';
 import type { ThreadViewerAdapter } from './thread_viewer_island.js';
+import type { SeenBundle, SeenThread } from './seen_thread.js';
 import type { RenderMode, SenderRenderModes, TrustedImageSenders } from '../server/types/config.js';
 import type { Notify } from './island_manager.js';
 import type { NoReplyNeededPayload, SetStarredPayload, ThreadOpenPayload } from './thread_grouping.js';
@@ -80,12 +81,12 @@ interface FrontendApi {
 		container: Element;
 		notify?: Notify;
 		onDismiss?: () => void;
-		onMoveThread?: (threadId: string, labelId: string) => Promise<{ ok: boolean } | undefined>;
-		onMoveBundle?: (bundleId: string, labelId: string) => Promise<void>;
+		onMoveThread?: (threadId: string, labelId: string, seen: SeenThread | null) => Promise<{ ok: boolean } | undefined>;
+		onMoveBundle?: (bundleId: string, labelId: string, seen: SeenBundle) => Promise<void>;
 	}): {
 		clear(): void;
-		open(opts: { labels?: Array<{ id: string; name: string; type: 'system' | 'user'; hue?: number }>; threadId?: string | null }): void;
-		openForBundle(opts: { labels?: Array<{ id: string; name: string; type: 'system' | 'user'; hue?: number }>; bundleId: string }): void;
+		open(opts: { labels?: Array<{ id: string; name: string; type: 'system' | 'user'; hue?: number }>; threadId?: string | null; seen: SeenThread | null }): void;
+		openForBundle(opts: { labels?: Array<{ id: string; name: string; type: 'system' | 'user'; hue?: number }>; bundleId: string; seen: SeenBundle }): void;
 		setLabels(labels: Array<{ id: string; name: string; type: 'system' | 'user'; hue?: number }>): void;
 		unmount(): void;
 	};
@@ -137,13 +138,13 @@ interface FrontendApi {
 		getEmailAddress: () => string | null;
 		hideModal: () => void;
 		onAddSenderRule: (senderEmail: string) => void;
-		onArchiveThread: (opts: { threadId: string | null; hideModal: () => void }) => Promise<void>;
-		onDeleteThread: (opts: { threadId: string | null; hideModal: () => void }) => Promise<void>;
-		onMarkThreadAsSpam: (opts: { threadId: string | null; hideModal: () => void }) => Promise<void>;
+		onArchiveThread: (opts: { threadId: string | null; seen: SeenThread | null; hideModal: () => void }) => Promise<void>;
+		onDeleteThread: (opts: { threadId: string | null; seen: SeenThread | null; hideModal: () => void }) => Promise<void>;
+		onMarkThreadAsSpam: (opts: { threadId: string | null; seen: SeenThread | null; hideModal: () => void }) => Promise<void>;
 		onNotARealReply: (opts: { threadId: string | null; hideModal: () => void }) => Promise<void>;
 		onDownloadAttachment: (opts: { messageId: string; attachmentId: string; attachmentName: string }) => Promise<void>;
-		onOpenLabelPicker: (opts: { threadId: string | null; subject: string; hideThreadViewer: () => void }) => void;
-		onOpenLaterPicker: (opts: { threadId: string | null; subject: string; hideModal: () => void }) => void;
+		onOpenLabelPicker: (opts: { threadId: string | null; subject: string; seen: SeenThread | null; hideThreadViewer: () => void }) => void;
+		onOpenLaterPicker: (opts: { threadId: string | null; subject: string; seen: SeenThread | null; hideModal: () => void }) => void;
 		onReplyAll: (opts: { body: string; threadId: string | null; inReplyTo: string | null; emailAddress: string | null; clearReply: () => void; hideModal: () => void }) => Promise<void>;
 		onViewOnGmail: (opts: { threadId: string | null }) => void;
 		loadSenderRenderModes: () => Promise<SenderRenderModes>;
@@ -156,6 +157,7 @@ interface FrontendApi {
 	}): {
 		clear(): void;
 		getThreadId(): string | null;
+		getSeen(): SeenThread | null;
 		isInInbox(): boolean;
 		open(threadSummary: Partial<ThreadOpenPayload>): ThreadViewerAdapter;
 	};

@@ -327,7 +327,7 @@ for (const exit of EXITS) {
 				assert.deepEqual(viewAt(predicted, later), viewAt(actual, later));
 			};
 
-			const response = await app.post(exit.verb, 'b1', exit.body);
+			const response = await app.post(exit.verb, 'b1', { ...exit.body, seenMessageIds: ['mb1'] });
 			const left = apply(before, { type: 'leave-inbox', threadIds: ['b1'], to: exit.to });
 			sameView(left, await app.mailbox());
 

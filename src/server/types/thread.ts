@@ -28,10 +28,13 @@ export interface PersistedThread {
 export interface HideUntilRequestDto {
 	type: 'timestamp';
 	value: number;
+	/** The thread's lastUpdated as the user saw it. */
+	seenThrough?: number;
 }
 
 export interface WhenIHaveTimeRequestDto {
 	type: 'when-i-have-time';
+	seenThrough?: number;
 }
 
 export type HideUntilDto = HideUntilRequestDto | WhenIHaveTimeRequestDto;

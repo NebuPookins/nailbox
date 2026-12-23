@@ -1,10 +1,12 @@
 import type { NoReplyNeededPayload, ThreadOpenPayload } from './thread_grouping.js';
 import type { BundleSummaryDto } from '../shared/types/thread.js';
+import type { SeenThread } from './seen_thread.js';
 
 interface ThreadActionController {
-	deleteThread(threadId: string): Promise<unknown>;
-	archiveThread(threadId: string): Promise<unknown>;
-	markThreadAsSpam(threadId: string): Promise<unknown>;
+	seenInList(threadId: string): SeenThread | null;
+	deleteThread(threadId: string, seen: SeenThread | null): Promise<unknown>;
+	archiveThread(threadId: string, seen: SeenThread | null): Promise<unknown>;
+	markThreadAsSpam(threadId: string, seen: SeenThread | null): Promise<unknown>;
 	markNoReplyNeeded(payload: NoReplyNeededPayload): Promise<unknown>;
 	archiveBundle(bundleId: string): Promise<unknown>;
 	deleteBundle(bundleId: string): Promise<unknown>;
@@ -41,7 +43,7 @@ export function createThreadListController({
 	return {
 		async deleteThread(threadId: string) {
 			try {
-				await threadActionController.deleteThread(threadId);
+				await threadActionController.deleteThread(threadId, threadActionController.seenInList(threadId));
 			} catch (error) {
 				reportError(error);
 			}
@@ -49,7 +51,7 @@ export function createThreadListController({
 
 		async archiveThread(threadId: string) {
 			try {
-				await threadActionController.archiveThread(threadId);
+				await threadActionController.archiveThread(threadId, threadActionController.seenInList(threadId));
 			} catch (error) {
 				reportError(error);
 			}
@@ -57,7 +59,7 @@ export function createThreadListController({
 
 		async markThreadAsSpam(threadId: string) {
 			try {
-				await threadActionController.markThreadAsSpam(threadId);
+				await threadActionController.markThreadAsSpam(threadId, threadActionController.seenInList(threadId));
 			} catch (error) {
 				reportError(error);
 			}

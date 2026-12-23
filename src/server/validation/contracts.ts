@@ -346,6 +346,10 @@ export function normalizeThreadSummaryFields(value: unknown): Omit<ThreadSummary
 	assertArray(receivers, 'threadSummary.receivers');
 	const lastUpdated = value['lastUpdated'];
 	assertNumber(lastUpdated, 'threadSummary.lastUpdated');
+	const lastReceived = value['lastReceived'];
+	if (lastReceived !== null) {
+		assertNumber(lastReceived, 'threadSummary.lastReceived');
+	}
 	const subject = value['subject'];
 	assertString(subject, 'threadSummary.subject');
 	const snippet = value['snippet'];
@@ -365,6 +369,7 @@ export function normalizeThreadSummaryFields(value: unknown): Omit<ThreadSummary
 		senders: senders.map((sender, index) => normalizePerson(sender, `threadSummary.senders[${index}]`)),
 		receivers: receivers.map((receiver, index) => normalizePerson(receiver, `threadSummary.receivers[${index}]`)),
 		lastUpdated,
+		lastReceived,
 		subject,
 		snippet,
 		messageIds: [...messageIds],
@@ -492,8 +497,61 @@ export function normalizeThreadMessageDto(value: unknown): ThreadMessageDto {
 	};
 }
 
+/** Gmail message ids, which are lower-case alphanumeric. */
+function normalizeSeenIds(value: unknown, name: string): string[] {
+	assertStringArray(value, name);
+	value.forEach((id, index) => {
+		if (!/^[a-z0-9]+$/.test(id)) {
+			throw makeValidationError(`${name}[${index}] is not a message id: ${JSON.stringify(id)}`);
+		}
+	});
+	return [...value];
+}
+
+/** What a client says the user had seen of a thread it is taking out of the inbox. */
+export function normalizeSeenMessageIdsDto(value: unknown): {seenMessageIds: string[]} {
+	assertObject(value, 'request body');
+	return {seenMessageIds: normalizeSeenIds(value['seenMessageIds'], 'seenMessageIds')};
+}
+
+/** Like normalizeSeenMessageIdsDto, per member of a bundle. */
+export function normalizeBundleSeenMessageIdsDto(value: unknown): {seenByThreadId: ReadonlyMap<string, readonly string[]>} {
+	assertObject(value, 'request body');
+	const byThreadId = value['seenMessageIdsByThreadId'];
+	assertObject(byThreadId, 'seenMessageIdsByThreadId');
+	return {
+		seenByThreadId: new Map(Object.entries(byThreadId).map(([threadId, ids]) => (
+			[threadId, normalizeSeenIds(ids, `seenMessageIdsByThreadId.${threadId}`)]
+		))),
+	};
+}
+
+function normalizeSeenThrough(value: unknown, name: string): number {
+	assertNumber(value, name);
+	if (!Number.isFinite(value) || value < 0) {
+		throw makeValidationError(`${name} must be a time in milliseconds`);
+	}
+	return value;
+}
+
+/** How far the user had seen into each member of a bundle they are hiding; empty if not said. */
+export function normalizeBundleSeenThroughDto(value: unknown): ReadonlyMap<string, number> {
+	assertObject(value, 'hideUntil');
+	const byThreadId = value['seenThroughByThreadId'];
+	if (byThreadId === undefined) {
+		return new Map();
+	}
+	assertObject(byThreadId, 'seenThroughByThreadId');
+	return new Map(Object.entries(byThreadId).map(([threadId, time]) => (
+		[threadId, normalizeSeenThrough(time, `seenThroughByThreadId.${threadId}`)]
+	)));
+}
+
 export function normalizeHideUntilDto(value: unknown): HideUntilDto {
 	assertObject(value, 'hideUntil');
+	const seenThrough = value['seenThrough'] === undefined
+		? {}
+		: {seenThrough: normalizeSeenThrough(value['seenThrough'], 'hideUntil.seenThrough')};
 	const type = value['type'];
 	assertString(type, 'hideUntil.type');
 	switch (type) {
@@ -505,10 +563,11 @@ export function normalizeHideUntilDto(value: unknown): HideUntilDto {
 			return {
 				type: 'timestamp',
 				value: timestamp,
+				...seenThrough,
 			};
 		}
 		case 'when-i-have-time':
-			return {type: 'when-i-have-time'};
+			return {type: 'when-i-have-time', ...seenThrough};
 		default:
 			throw makeValidationError('hideUntil.type is invalid');
 	}

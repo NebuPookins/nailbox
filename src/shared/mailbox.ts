@@ -16,6 +16,8 @@ export interface MailboxThread {
 	readonly senders: ReadonlyArray<Readonly<PersonDto>>;
 	readonly receivers: ReadonlyArray<Readonly<PersonDto>>;
 	readonly lastUpdated: number;
+	/** See ThreadSummaryDto. */
+	readonly lastReceived: number | null;
 	readonly subject: string;
 	readonly snippet: string | null;
 	readonly messageIds: readonly string[];
@@ -61,7 +63,7 @@ export function listedThreads(threads: readonly MailboxThread[], hideUntilFor: H
 			return [];
 		}
 		const hideUntil = hideUntilFor(thread);
-		const visibility = visibilityOf(hideUntil, thread.lastUpdated, now);
+		const visibility = visibilityOf(hideUntil, thread, now);
 		if (visibility === 'hidden') {
 			return [];
 		}

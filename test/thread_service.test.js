@@ -208,7 +208,7 @@ test('getMostRelevantThreads applies the current hideUntils on every call', asyn
 		threadId: '18c2f0a1b2c3d4e5',
 		senders: [],
 		receivers: [],
-		lastUpdated: 5,
+		lastUpdated: 5, lastReceived: 5,
 		subject: 'Subject',
 		snippet: null,
 		messageIds: [],

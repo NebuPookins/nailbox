@@ -1,5 +1,6 @@
 import { showModal, hideModal } from './native_modal.js';
 import type { Messenger, MsgHandle } from './messenger_shim.js';
+import type { SeenThread } from './seen_thread.js';
 
 interface ThreadViewerController {
 	handleKeydown(opts: {
@@ -7,6 +8,7 @@ interface ThreadViewerController {
 		hideModal(): void;
 		isReplyFocused(): boolean;
 		threadId: string | null;
+		seen: SeenThread | null;
 		inInbox: boolean;
 	}): Promise<void>;
 }
@@ -30,6 +32,7 @@ export function wireModals({
 	threadViewerController,
 	islands,
 	getThreadViewerThreadId,
+	getThreadViewerSeen,
 	isThreadViewerThreadInInbox,
 	clearThreadViewerState,
 	messengerGetter,
@@ -45,6 +48,7 @@ export function wireModals({
 	threadViewerController: ThreadViewerController;
 	islands: Islands;
 	getThreadViewerThreadId(): string | null;
+	getThreadViewerSeen(): SeenThread | null;
 	isThreadViewerThreadInInbox(): boolean;
 	clearThreadViewerState(): void;
 	messengerGetter(): Messenger;
@@ -61,6 +65,7 @@ export function wireModals({
 					return threadViewer.querySelector('textarea') === document.activeElement;
 				},
 				threadId: getThreadViewerThreadId(),
+				seen: getThreadViewerSeen(),
 				inInbox: isThreadViewerThreadInInbox(),
 			});
 		} catch (error) {

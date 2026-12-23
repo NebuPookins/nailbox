@@ -11,3 +11,15 @@ export function isInInbox(message: {labelIds?: unknown}): boolean {
 export function isStarred(message: {labelIds?: unknown}): boolean {
 	return Array.isArray(message.labelIds) && message.labelIds.includes('STARRED');
 }
+
+// My own mail from another client, drafts, and messages already deleted can't
+// be buried by something the user does to the thread.
+const NEVER_NEWS_LABEL_IDS: readonly string[] = ['SENT', 'DRAFT', 'TRASH'];
+
+/**
+ * Whether a message can be news the user hasn't seen: one from someone else
+ * that isn't deleted.
+ */
+export function canBeUnseen(message: {labelIds?: readonly string[]}): boolean {
+	return !(message.labelIds ?? []).some((labelId) => NEVER_NEWS_LABEL_IDS.includes(labelId));
+}

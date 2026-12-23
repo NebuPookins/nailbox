@@ -37,6 +37,15 @@ function createFakeResponse() {
 	};
 }
 
+const SEEN_BODY = { seenMessageIds: ['m1'] };
+
+/** Answers the routes' read of the thread with one seen message, and passes everything else to `change`. */
+function seenThreadGmail(change) {
+	return async (request) => (request.method === undefined
+		? { id: 'abc123', messages: [{ id: 'm1', labelIds: ['INBOX'] }] }
+		: change(request));
+}
+
 /** A thread service for threads nobody is waiting on a reply to. */
 const NOT_AWAITING_REPLY = {
 	async isThreadAwaitingReply() {
@@ -68,18 +77,18 @@ test('thread trash route deletes cached thread after Gmail accepts the request',
 			},
 		},
 		async withGmailApi(_res, callback) {
-			return callback(async (request) => {
+			return callback(seenThreadGmail(async (request) => {
 				assert.equal(request.method, 'POST');
 				assert.equal(request.path, '/threads/abc123/trash');
 				return { id: 'gmail-response' };
-			});
+			}));
 		},
 	});
 
 	const handler = findPostHandler(app, '/^\\/api\\/threads\\/([a-z0-9]+)\\/trash$/');
 	const res = createFakeResponse();
 
-	await handler({ params: ['abc123'] }, res);
+	await handler({ params: ['abc123'], body: SEEN_BODY }, res);
 
 	assert.equal(deletedThreadId, 'abc123');
 	assert.equal(res.statusCode, 200);
@@ -98,21 +107,21 @@ test('thread archive route fails if cached thread deletion fails', async () => {
 			},
 		},
 		async withGmailApi(_res, callback) {
-			return callback(async (request) => {
+			return callback(seenThreadGmail(async (request) => {
 				assert.equal(request.method, 'POST');
 				assert.equal(request.path, '/threads/abc123/modify');
 				assert.deepEqual(request.json, {
 					removeLabelIds: ['INBOX'],
 				});
 				return { id: 'gmail-response' };
-			});
+			}));
 		},
 	});
 
 	const handler = findPostHandler(app, '/^\\/api\\/threads\\/([a-z0-9]+)\\/archive$/');
 	const res = createFakeResponse();
 
-	await handler({ params: ['abc123'] }, res);
+	await handler({ params: ['abc123'], body: SEEN_BODY }, res);
 
 	assert.equal(res.sentStatus, 500);
 });
@@ -149,14 +158,14 @@ test('thread trash route updates bundle membership when deleting one bundled thr
 			},
 		},
 		async withGmailApi(_res, callback) {
-			return callback(async () => ({ id: 'gmail-response' }));
+			return callback(seenThreadGmail(async () => ({ id: 'gmail-response' })));
 		},
 	});
 
 	const handler = findPostHandler(app, '/^\\/api\\/threads\\/([a-z0-9]+)\\/trash$/');
 	const res = createFakeResponse();
 
-	await handler({ params: ['abc123'] }, res);
+	await handler({ params: ['abc123'], body: SEEN_BODY }, res);
 
 	assert.deepEqual(bundleUpdates, [{
 		bundleId: 'bundle-1',
@@ -198,14 +207,14 @@ test('thread trash route deletes the bundle when deleting leaves fewer than two 
 			},
 		},
 		async withGmailApi(_res, callback) {
-			return callback(async () => ({ id: 'gmail-response' }));
+			return callback(seenThreadGmail(async () => ({ id: 'gmail-response' })));
 		},
 	});
 
 	const handler = findPostHandler(app, '/^\\/api\\/threads\\/([a-z0-9]+)\\/trash$/');
 	const res = createFakeResponse();
 
-	await handler({ params: ['abc123'] }, res);
+	await handler({ params: ['abc123'], body: SEEN_BODY }, res);
 
 	assert.deepEqual(deletedBundles, ['bundle-1']);
 	assert.equal(saveCalls, 1);
@@ -226,7 +235,7 @@ test('thread spam route labels the thread as spam and deletes the cached thread'
 			},
 		},
 		async withGmailApi(_res, callback) {
-			return callback(async (request) => {
+			return callback(seenThreadGmail(async (request) => {
 				assert.equal(request.method, 'POST');
 				assert.equal(request.path, '/threads/abc123/modify');
 				assert.deepEqual(request.json, {
@@ -234,14 +243,14 @@ test('thread spam route labels the thread as spam and deletes the cached thread'
 					addLabelIds: ['SPAM'],
 				});
 				return { id: 'gmail-response' };
-			});
+			}));
 		},
 	});
 
 	const handler = findPostHandler(app, '/^\\/api\\/threads\\/([a-z0-9]+)\\/spam$/');
 	const res = createFakeResponse();
 
-	await handler({ params: ['abc123'] }, res);
+	await handler({ params: ['abc123'], body: SEEN_BODY }, res);
 
 	assert.equal(deletedThreadId, 'abc123');
 	assert.equal(res.statusCode, 200);
@@ -260,14 +269,14 @@ test('thread spam route fails if cached thread deletion fails', async () => {
 			},
 		},
 		async withGmailApi(_res, callback) {
-			return callback(async () => ({ id: 'gmail-response' }));
+			return callback(seenThreadGmail(async () => ({ id: 'gmail-response' })));
 		},
 	});
 
 	const handler = findPostHandler(app, '/^\\/api\\/threads\\/([a-z0-9]+)\\/spam$/');
 	const res = createFakeResponse();
 
-	await handler({ params: ['abc123'] }, res);
+	await handler({ params: ['abc123'], body: SEEN_BODY }, res);
 
 	assert.equal(res.sentStatus, 500);
 });
@@ -304,14 +313,14 @@ test('thread spam route updates bundle membership when reporting one bundled thr
 			},
 		},
 		async withGmailApi(_res, callback) {
-			return callback(async () => ({ id: 'gmail-response' }));
+			return callback(seenThreadGmail(async () => ({ id: 'gmail-response' })));
 		},
 	});
 
 	const handler = findPostHandler(app, '/^\\/api\\/threads\\/([a-z0-9]+)\\/spam$/');
 	const res = createFakeResponse();
 
-	await handler({ params: ['abc123'] }, res);
+	await handler({ params: ['abc123'], body: SEEN_BODY }, res);
 
 	assert.deepEqual(bundleUpdates, [{
 		bundleId: 'bundle-1',
@@ -356,7 +365,7 @@ test('thread move route applies the label, drops INBOX and UNREAD, and deletes t
 	const { handler, gmailRequests, deletedThreadId } = createMoveRouteHarness();
 	const res = createFakeResponse();
 
-	await handler({ params: ['abc123'], body: { labelId: 'Label_2' } }, res);
+	await handler({ params: ['abc123'], body: { labelId: 'Label_2', seenMessageIds: ['m1', 'm2'] } }, res);
 
 	const modifies = gmailRequests.filter((request) => request.method === 'POST');
 	assert.deepEqual(modifies, [{
@@ -376,7 +385,7 @@ test('thread move route reports no added label when the thread already had it', 
 	const { handler } = createMoveRouteHarness({ existingLabelIds: ['Label_2'] });
 	const res = createFakeResponse();
 
-	await handler({ params: ['abc123'], body: { labelId: 'Label_2' } }, res);
+	await handler({ params: ['abc123'], body: { labelId: 'Label_2', seenMessageIds: ['m1', 'm2'] } }, res);
 
 	assert.equal(res.statusCode, 200);
 	assert.deepEqual(res.body, { addedLabelIds: [] });
@@ -430,7 +439,7 @@ test('thread move route rejects an invalid body without calling Gmail', async ()
 		},
 		async withGmailApi(_res, callback) {
 			gmailCalled = true;
-			return callback(async () => ({ id: 'gmail-response' }));
+			return callback(seenThreadGmail(async () => ({ id: 'gmail-response' })));
 		},
 	});
 
@@ -459,12 +468,12 @@ test('thread archive route tells clients the thread list changed once the thread
 			},
 		},
 		async withGmailApi(_res, callback) {
-			return callback(async () => ({ id: 'gmail-response' }));
+			return callback(seenThreadGmail(async () => ({ id: 'gmail-response' })));
 		},
 	});
 
 	const handler = findPostHandler(app, '/^\\/api\\/threads\\/([a-z0-9]+)\\/archive$/');
-	await handler({ params: ['abc123'] }, createFakeResponse());
+	await handler({ params: ['abc123'], body: SEEN_BODY }, createFakeResponse());
 
 	assert.equal(notifications.length, 1);
 });
@@ -485,12 +494,12 @@ test('thread archive route does not announce a change when the cached thread sur
 			},
 		},
 		async withGmailApi(_res, callback) {
-			return callback(async () => ({ id: 'gmail-response' }));
+			return callback(seenThreadGmail(async () => ({ id: 'gmail-response' })));
 		},
 	});
 
 	const handler = findPostHandler(app, '/^\\/api\\/threads\\/([a-z0-9]+)\\/archive$/');
-	await handler({ params: ['abc123'] }, createFakeResponse());
+	await handler({ params: ['abc123'], body: SEEN_BODY }, createFakeResponse());
 
 	assert.deepEqual(notifications, []);
 });

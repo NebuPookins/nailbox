@@ -4,6 +4,7 @@ import type { ThreadMessageDto } from '../server/types/thread.js';
 import type { PersonDto } from '../shared/types/thread.js';
 import type { EmailSummaryDto } from '../server/types/email_summary.js';
 import type { ThreadOpenPayload } from './thread_grouping.js';
+import { seenInViewer, type SeenThread } from './seen_thread.js';
 import { AddSenderRuleButton } from './add_sender_rule_button.js';
 import { formatFileSize, formatPrettyTimestamp } from './display_format.js';
 import { formatPerson } from './person_presenter.js';
@@ -631,13 +632,21 @@ interface ThreadModalOpts {
 	hideModal: () => void;
 }
 
+/** For an action that takes the open thread out of sight. */
+interface SeenThreadModalOpts extends ThreadModalOpts {
+	/** What the viewer shows of the thread; null until it shows a message. */
+	seen: SeenThread | null;
+}
+
 interface LaterPickerOpts {
+	seen: SeenThread | null;
 	threadId: string | null;
 	subject: string;
 	hideModal: () => void;
 }
 
 interface LabelPickerOpts {
+	seen: SeenThread | null;
 	threadId: string | null;
 	subject: string;
 	hideThreadViewer: () => void;
@@ -662,9 +671,9 @@ interface MountThreadViewerIslandDeps {
 	onAddSenderRule: (senderEmail: string) => void;
 	onReplyAll: (opts: ReplyAllOpts) => Promise<void>;
 	onDownloadAttachment: (opts: DownloadAttachmentOpts) => Promise<void>;
-	onDeleteThread: (opts: ThreadModalOpts) => Promise<void>;
-	onArchiveThread: (opts: ThreadModalOpts) => Promise<void>;
-	onMarkThreadAsSpam: (opts: ThreadModalOpts) => Promise<void>;
+	onDeleteThread: (opts: SeenThreadModalOpts) => Promise<void>;
+	onArchiveThread: (opts: SeenThreadModalOpts) => Promise<void>;
+	onMarkThreadAsSpam: (opts: SeenThreadModalOpts) => Promise<void>;
 	onNotARealReply: (opts: ThreadModalOpts) => Promise<void>;
 	onOpenLaterPicker: (opts: LaterPickerOpts) => void;
 	onOpenLabelPicker: (opts: LabelPickerOpts) => void;
@@ -724,6 +733,10 @@ export function mountThreadViewerIsland({
 	// True while a reply is being sent, so Reply all can't be triggered twice.
 	let replySending = false;
 	let state: ThreadViewerState = emptyThreadState({ senderRenderModes: null, trustedImageSenders: [] });
+
+	function seen(): SeenThread | null {
+		return seenInViewer(state.messages);
+	}
 
 	function render() {
 		const lastMessageId = state.messages.length > 0
@@ -815,18 +828,21 @@ export function mountThreadViewerIsland({
 				onDelete={function() {
 					onDeleteThread({
 						threadId: state.threadId,
+						seen: seen(),
 						hideModal: hideModal,
 					}).catch(reportError);
 				}}
 				onArchive={function() {
 					onArchiveThread({
 						threadId: state.threadId,
+						seen: seen(),
 						hideModal: hideModal,
 					}).catch(reportError);
 				}}
 				onMarkSpam={function() {
 					onMarkThreadAsSpam({
 						threadId: state.threadId,
+						seen: seen(),
 						hideModal: hideModal,
 					}).catch(reportError);
 				}}
@@ -841,6 +857,7 @@ export function mountThreadViewerIsland({
 				onOpenLaterPicker={function() {
 					onOpenLaterPicker({
 						threadId: state.threadId,
+						seen: seen(),
 						subject: state.subject,
 						hideModal: hideModal,
 					});
@@ -848,6 +865,7 @@ export function mountThreadViewerIsland({
 				onOpenLabelPicker={function() {
 					onOpenLabelPicker({
 						threadId: state.threadId,
+						seen: seen(),
 						subject: state.subject,
 						hideThreadViewer: hideModal,
 					});
@@ -962,5 +980,5 @@ export function mountThreadViewerIsland({
 		render();
 	}
 
-	return { open, getThreadId, isInInbox, clear };
+	return { open, getThreadId, getSeen: seen, isInInbox, clear };
 }

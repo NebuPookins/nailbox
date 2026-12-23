@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { getLabelButtonStyle, getLabelDisplayName } from './label_picker_presenter.js';
+import type { SeenBundle, SeenThread } from './seen_thread.js';
 
 interface Label {
 	id: string;
@@ -13,27 +14,32 @@ interface Notify {
 	error?: (msg: string) => void;
 }
 
+/** What is being labelled, with what the user had seen of it when they asked. */
+type LabelTarget =
+	| { readonly kind: 'thread'; readonly threadId: string; readonly seen: SeenThread | null }
+	| { readonly kind: 'bundle'; readonly bundleId: string; readonly seen: SeenBundle };
+
 interface LabelPickerState {
 	labels: Label[];
-	threadId: string | null;
-	bundleId: string | null;
+	target: LabelTarget | null;
 }
 
 interface LabelPickerAppProps {
 	notify: Notify | undefined;
 	onDismiss: (() => void) | undefined;
-	onMoveThread: ((threadId: string, labelId: string) => Promise<{ ok: boolean } | undefined>) | undefined;
-	onMoveBundle: ((bundleId: string, labelId: string) => Promise<void>) | undefined;
+	onMoveThread: ((threadId: string, labelId: string, seen: SeenThread | null) => Promise<{ ok: boolean } | undefined>) | undefined;
+	onMoveBundle: ((bundleId: string, labelId: string, seen: SeenBundle) => Promise<void>) | undefined;
 	state: LabelPickerState;
 }
 
 function LabelPickerApp({ notify, onDismiss, onMoveThread, onMoveBundle, state }: LabelPickerAppProps) {
 	const [pendingLabelId, setPendingLabelId] = useState('');
 	const [filterText, setFilterText] = useState('');
-	const hasTarget = Boolean(state.threadId) || Boolean(state.bundleId);
+	const hasTarget = state.target !== null;
 
 	async function handleLabelClick(labelId: string) {
-		if (!hasTarget) {
+		const { target } = state;
+		if (target === null) {
 			notify?.error?.('Missing thread or bundle id.');
 			return;
 		}
@@ -41,9 +47,9 @@ function LabelPickerApp({ notify, onDismiss, onMoveThread, onMoveBundle, state }
 		try {
 			// The move removes the row right away, so close the picker now rather than after the
 			// server responds; a failure brings the row back and is reported through the messenger.
-			const pending = state.bundleId
-				? onMoveBundle?.(state.bundleId, labelId)
-				: onMoveThread?.(state.threadId as string, labelId);
+			const pending = target.kind === 'bundle'
+				? onMoveBundle?.(target.bundleId, labelId, target.seen)
+				: onMoveThread?.(target.threadId, labelId, target.seen);
 			onDismiss?.();
 			await pending;
 		} catch (error: unknown) {
@@ -99,16 +105,15 @@ interface MountLabelPickerIslandDeps {
 	container: Element;
 	notify?: Notify;
 	onDismiss?: () => void;
-	onMoveThread?: (threadId: string, labelId: string) => Promise<{ ok: boolean } | undefined>;
-	onMoveBundle?: (bundleId: string, labelId: string) => Promise<void>;
+	onMoveThread?: (threadId: string, labelId: string, seen: SeenThread | null) => Promise<{ ok: boolean } | undefined>;
+	onMoveBundle?: (bundleId: string, labelId: string, seen: SeenBundle) => Promise<void>;
 }
 
 export function mountLabelPickerIsland({ container, notify, onDismiss, onMoveThread, onMoveBundle }: MountLabelPickerIslandDeps) {
 	const root = createRoot(container);
 	const state: LabelPickerState = {
 		labels: [],
-		threadId: null,
-		bundleId: null,
+		target: null,
 	};
 	let openCount = 0;
 
@@ -129,21 +134,18 @@ export function mountLabelPickerIsland({ container, notify, onDismiss, onMoveThr
 
 	return {
 		clear() {
-			state.threadId = null;
-			state.bundleId = null;
+			state.target = null;
 			renderApp();
 		},
-		open({ labels, threadId }: { labels?: Label[]; threadId?: string | null }) {
+		open({ labels, threadId, seen }: { labels?: Label[]; threadId?: string | null; seen: SeenThread | null }) {
 			state.labels = Array.isArray(labels) ? labels : [];
-			state.threadId = threadId || null;
-			state.bundleId = null;
+			state.target = threadId ? { kind: 'thread', threadId, seen } : null;
 			openCount++;
 			renderApp();
 		},
-		openForBundle({ labels, bundleId }: { labels?: Label[]; bundleId: string }) {
+		openForBundle({ labels, bundleId, seen }: { labels?: Label[]; bundleId: string; seen: SeenBundle }) {
 			state.labels = Array.isArray(labels) ? labels : [];
-			state.threadId = null;
-			state.bundleId = bundleId;
+			state.target = { kind: 'bundle', bundleId, seen };
 			openCount++;
 			renderApp();
 		},

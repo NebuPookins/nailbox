@@ -19,6 +19,7 @@ test('deleteThread delegates to the thread action controller', async () => {
 			calls.push(['error', error.message]);
 		},
 		threadActionController: {
+			seenInList() { return null; },
 			async deleteThread(threadId) {
 				calls.push(['delete', threadId]);
 			},
@@ -110,6 +111,7 @@ test('markThreadAsSpam delegates to the thread action controller', async () => {
 			calls.push(['error', error.message]);
 		},
 		threadActionController: {
+			seenInList() { return null; },
 			async markThreadAsSpam(threadId) {
 				calls.push(['spam', threadId]);
 			},
@@ -142,6 +144,7 @@ test('markThreadAsSpam reports errors raised by the thread action controller', a
 			calls.push(['error', error.message]);
 		},
 		threadActionController: {
+			seenInList() { return null; },
 			async markThreadAsSpam() {
 				throw new Error('gmail rejected the request');
 			},

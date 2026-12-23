@@ -100,7 +100,7 @@ test('deleteThread confirms the thread removal after the API call succeeds', asy
 		messengerGetter,
 	});
 
-	const result = await controller.deleteThread('abc123');
+	const result = await controller.deleteThread('abc123', controller.seenInList('abc123'));
 
 	assert.deepEqual(result, { ok: true });
 	assert.deepEqual(shown(), without('abc123'));
@@ -125,7 +125,7 @@ test('archiveThread reports a missing thread id without calling the API', async 
 		messengerGetter,
 	});
 
-	const result = await controller.archiveThread('');
+	const result = await controller.archiveThread('', null);
 
 	assert.equal(archiveCalled, false);
 	assert.deepEqual(result, {
@@ -154,7 +154,7 @@ test('moveThreadToLabel updates Gmail then removes the thread from the current l
 		messengerGetter,
 	});
 
-	const result = await controller.moveThreadToLabel('abc123', 'Label_2');
+	const result = await controller.moveThreadToLabel('abc123', 'Label_2', controller.seenInList('abc123'));
 
 	assert.deepEqual(result, { ok: true });
 	assert.deepEqual(shown(), without('abc123'));
@@ -174,7 +174,7 @@ test('moveThreadToLabel Undo removes exactly the labels the move reported adding
 	};
 	const controller = createThreadActionController({ appApi, messengerGetter, threadList });
 
-	await controller.moveThreadToLabel('abc123', 'Label_2');
+	await controller.moveThreadToLabel('abc123', 'Label_2', controller.seenInList('abc123'));
 	await events.findLast((event) => event.action).action.onClick();
 
 	assert.deepEqual(undone, [['abc123', { addedLabelIds: ['Label_2'] }]]);
@@ -227,7 +227,7 @@ test('markThreadAsSpam confirms the thread removal after the API call succeeds',
 		messengerGetter,
 	});
 
-	const result = await controller.markThreadAsSpam('abc123');
+	const result = await controller.markThreadAsSpam('abc123', controller.seenInList('abc123'));
 
 	assert.deepEqual(result, { ok: true });
 	assert.deepEqual(shown(), without('abc123'));
@@ -252,7 +252,7 @@ test('markThreadAsSpam reports a missing thread id without calling the API', asy
 		messengerGetter,
 	});
 
-	const result = await controller.markThreadAsSpam('');
+	const result = await controller.markThreadAsSpam('', null);
 
 	assert.equal(markSpamCalled, false);
 	assert.deepEqual(result, { ok: false, reason: 'missing-thread-id' });
@@ -275,7 +275,7 @@ test('markThreadAsSpam keeps the thread in the UI and reports the error when the
 		messengerGetter,
 	});
 
-	const result = await controller.markThreadAsSpam('abc123');
+	const result = await controller.markThreadAsSpam('abc123', controller.seenInList('abc123'));
 
 	assert.deepEqual(result, { ok: false, reason: 'request-failed' });
 	assert.deepEqual(shown(), ALL_ROWS);
@@ -298,7 +298,7 @@ test('archiveThread keeps the thread in the UI and reports the error when the AP
 		messengerGetter,
 	});
 
-	const result = await controller.archiveThread('abc123');
+	const result = await controller.archiveThread('abc123', controller.seenInList('abc123'));
 
 	assert.deepEqual(result, { ok: false, reason: 'request-failed' });
 	assert.deepEqual(shown(), ALL_ROWS);
@@ -321,7 +321,7 @@ test('deleteThread falls back to a generic message when the error carries none',
 		messengerGetter,
 	});
 
-	const result = await controller.deleteThread('abc123');
+	const result = await controller.deleteThread('abc123', controller.seenInList('abc123'));
 
 	assert.deepEqual(result, { ok: false, reason: 'request-failed' });
 	assert.deepEqual(events, [
@@ -366,7 +366,7 @@ test('markThreadAsSpam reports a rejected request on the original messenger and 
 		messengerGetter,
 	});
 
-	const result = await controller.markThreadAsSpam('abc123');
+	const result = await controller.markThreadAsSpam('abc123', controller.seenInList('abc123'));
 
 	assert.deepEqual(result, { ok: false, reason: 'request-failed' });
 	assert.deepEqual(shown(), ALL_ROWS);
@@ -412,7 +412,7 @@ test('archiveThread describes a rejection that is not an Error', async () => {
 		messengerGetter,
 	});
 
-	const result = await controller.archiveThread('abc123');
+	const result = await controller.archiveThread('abc123', controller.seenInList('abc123'));
 
 	assert.deepEqual(result, { ok: false, reason: 'request-failed' });
 	assert.deepEqual(events, [
@@ -440,7 +440,7 @@ test('clicking the Undo of an archived bundle replaces that announcement\'s acti
 	const controller = createThreadActionController({
 		threadList,
 		appApi: {
-			async archiveBundle() { return { ok: true, value: { threadIds: ['t1', 't2'] } }; },
+			async archiveBundle() { return { ok: true, value: { threadIds: ['t1', 't2'], skippedThreadIds: [], failedThreadIds: [] } }; },
 			async unarchiveThread() { return { ok: true, value: {} }; },
 		},
 		messengerGetter,
@@ -525,7 +525,7 @@ test('Undo of a deletion shows the thread at once, even after a newer mailbox dr
 		},
 	});
 
-	await controller.deleteThread('abc123');
+	await controller.deleteThread('abc123', controller.seenInList('abc123'));
 	refetchWithout('abc123');
 	await undoOf(events).onClick();
 
@@ -545,7 +545,7 @@ test('a failed Undo takes the thread out of the list again', async () => {
 		},
 	});
 
-	await controller.archiveThread('abc123');
+	await controller.archiveThread('abc123', controller.seenInList('abc123'));
 	await undoOf(events).onClick();
 
 	assert.deepEqual(shown(), without('abc123'));
@@ -559,7 +559,7 @@ test('a bundle Undo that fails part way keeps only the threads it restored', asy
 		threadList,
 		messengerGetter,
 		appApi: {
-			async archiveBundle() { return { ok: true, value: { threadIds: ['t1', 't2'] } }; },
+			async archiveBundle() { return { ok: true, value: { threadIds: ['t1', 't2'], skippedThreadIds: [], failedThreadIds: [] } }; },
 			async unarchiveThread(threadId) {
 				return threadId === 't1' ? { ok: true, value: null } : { ok: false, error: new Error('no') };
 			},

@@ -197,12 +197,12 @@ export default function registerThreadRoutes(app: Application, dependencies: any
 			switch (hideUntil.type) {
 				case 'timestamp': {
 					logger.info(`Hiding thread ${threadId} until timestamp ${hideUntil.value}.`);
-					await hideUntils.hideUntilTimestamp(threadId, hideUntil.value);
+					await hideUntils.hideUntilTimestamp(threadId, hideUntil.value, hideUntil.seenThrough);
 					break;
 				}
 				case 'when-i-have-time':
 					logger.info(`Hiding thread ${threadId} until I have time.`);
-					await hideUntils.hideUntilIHaveTime(threadId);
+					await hideUntils.hideUntilIHaveTime(threadId, hideUntil.seenThrough);
 					break;
 				default:
 					logger.error(`Don't know how to handle hideUntil type: ${JSON.stringify(hideUntil)}`);

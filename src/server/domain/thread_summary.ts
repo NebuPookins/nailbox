@@ -3,6 +3,7 @@ import assert from 'assert';
 import {decode} from 'html-entities';
 
 import {followUpFactsOf} from '../../shared/follow_up.js';
+import {canBeUnseen} from '../../shared/labels.js';
 import type {ThreadModelLike} from '../types/thread.js';
 import type {ThreadSummaryFields} from '../../shared/types/thread.js';
 
@@ -21,12 +22,17 @@ export function summaryFieldsOf(thread: ThreadModelLike, threadId: string): Thre
 		undefined,
 	);
 
+	const receivedDates = messagesInThread
+		.filter((message) => canBeUnseen({labelIds: message.labelIds()}))
+		.map(internalDateOf);
+
 	return {
 		type: 'thread',
 		threadId: id,
 		senders: thread.senders(),
 		receivers: thread.recipients(),
 		lastUpdated: thread.lastUpdated(),
+		lastReceived: receivedDates.length === 0 ? null : receivedDates.reduce((latest, date) => Math.max(latest, date)),
 		subject: thread.subject(),
 		snippet: maybeMostRecentSnippetInThread ? decode(maybeMostRecentSnippetInThread) : null,
 		messageIds: thread.messageIds(),
