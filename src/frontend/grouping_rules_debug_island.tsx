@@ -1,6 +1,6 @@
 import React from 'react';
 import {createRoot, type Root} from 'react-dom/client';
-import type { ThreadRowItem, ThreadSummary, BundleSummary } from './thread_grouping.js';
+import type { ThreadRowItem } from '../shared/types/thread.js';
 import type { GroupingRulesConfig } from '../shared/types/grouping_rules.js';
 import {traceGrouping, type ConditionTrace, type RuleTrace, type ThreadEvaluation, type GroupingTrace} from './grouping_rules_debug.js';
 
@@ -119,7 +119,7 @@ function ItemSummary({item}: {item: ThreadRowItem}) {
 		.filter(Boolean)
 		.join(', ') || '(none)';
 	if (item.type === 'bundle') {
-		const bundle = item as BundleSummary;
+		const bundle = item;
 		return (
 			<div style={{marginBottom: '15px'}}>
 				<div><strong>Type:</strong> Bundle</div>
@@ -129,7 +129,7 @@ function ItemSummary({item}: {item: ThreadRowItem}) {
 			</div>
 		);
 	}
-	const thread = item as ThreadSummary;
+	const thread = item;
 	return (
 		<div style={{marginBottom: '15px'}}>
 			<div><strong>Type:</strong> Thread</div>

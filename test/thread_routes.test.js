@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { HideUntilData } from '../models/hide_until.js';
+import { mailboxView } from '../src/shared/mailbox.js';
 import registerThreadRoutes from '../src/server/routes/thread_routes.js';
 import { createThreadRepository } from '../src/server/repositories/thread_repository.js';
 import { createThreadService } from '../src/server/services/thread_service.js';
@@ -453,13 +454,14 @@ test('GET mailbox sends the raw facts, skipping threads it cannot process', asyn
 	});
 });
 
-test('GET grouped threads groups the threads it can process', async () => {
-	const res = await getWithBrokenRecords('/api/threads/grouped');
+test('the list derived from the mailbox groups the threads that can be processed', async () => {
+	const res = await getWithBrokenRecords('/api/mailbox');
 
-	assert.equal(res.statusCode, 200);
+	const groups = mailboxView(res.body, Date.now(), 10);
+
 	assert.deepEqual(
-		res.body.map((group) => [group.label, group.items.map((item) => item.bundleId ?? item.threadId)]),
+		groups.map((group) => [group.label, group.items.map((item) => item.bundleId ?? item.threadId)]),
 		[['Starred', ['b1']], ['Work', ['b1']]],
 	);
-	assert.deepEqual(res.body[0].items[0].memberThreads.map((member) => member.threadId), ['good', 'other']);
+	assert.deepEqual(groups[0].items[0].memberThreads.map((member) => member.threadId), ['good', 'other']);
 });

@@ -3,6 +3,7 @@ import util from 'util';
 import type {Application, Request, Response} from 'express';
 
 import {settleThreadAfterLeavingInbox} from '../services/inbox_removal.js';
+import {isBundleId} from '../../shared/bundle_id.js';
 import {isInInbox} from '../../shared/labels.js';
 import {normalizeGmailMoveThreadDto, normalizeHideUntilDto} from '../validation/contracts.js';
 
@@ -109,6 +110,24 @@ export default function registerBundleRoutes(app: Application, dependencies: any
 				return;
 			}
 			const {threadIds} = validation;
+			// Optional: the client's choice of id, so it can show the bundle before this responds.
+			const requestedId: unknown = req.body.bundleId;
+			if (requestedId !== undefined && !isBundleId(requestedId)) {
+				res.status(400).send({humanErrorMessage: 'bundleId must be "bnd_" followed by 16 hex digits.'});
+				return;
+			}
+			const existing = requestedId === undefined ? null : bundles.getBundle(requestedId);
+			if (existing) {
+				// A repeat of the request that created it succeeds without creating it again.
+				const isSameBundle = existing.threadIds.length === threadIds.length
+					&& threadIds.every((threadId) => existing.threadIds.includes(threadId));
+				if (!isSameBundle) {
+					res.status(409).send({humanErrorMessage: `Bundle ${requestedId} already exists with other threads.`});
+					return;
+				}
+				res.status(200).type('application/json').send({bundleId: requestedId});
+				return;
+			}
 			// Check that none of the threadIds are already in a bundle
 			for (const threadId of threadIds) {
 				if (bundles.getBundleForThread(threadId)) {
@@ -116,7 +135,7 @@ export default function registerBundleRoutes(app: Application, dependencies: any
 					return;
 				}
 			}
-			const bundleId = bundles.createBundle(threadIds);
+			const bundleId = bundles.createBundle(threadIds, requestedId);
 			await bundles.save();
 			logger.info(`Created bundle ${bundleId} with threads: ${threadIds.join(', ')}`);
 			res.status(201).type('application/json').send({bundleId});

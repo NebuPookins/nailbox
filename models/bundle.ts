@@ -2,6 +2,7 @@ import assert from 'assert';
 import crypto from 'crypto';
 
 import fileio from '../helpers/fileio.js';
+import {newBundleId} from '../src/shared/bundle_id.js';
 
 const PATH_TO_BUNDLES = 'data/bundles.json';
 
@@ -43,11 +44,12 @@ export class BundleData {
 
 	/**
 	 * @param threadIds at least 2 thread IDs
+	 * @param bundleId the new bundle's id, which must not be in use; generated if not given
 	 * @return the new bundleId
 	 */
-	createBundle(threadIds: string[]): string {
+	createBundle(threadIds: string[], bundleId: string = newBundleId((bytes) => crypto.getRandomValues(bytes))): string {
 		assert(Array.isArray(threadIds) && threadIds.length >= 2, 'createBundle requires at least 2 threadIds.');
-		const bundleId = 'bnd_' + crypto.randomBytes(8).toString('hex');
+		assert(!Object.hasOwn(this._jsonData, bundleId), `Bundle ${bundleId} already exists.`);
 		this._jsonData[bundleId] = {
 			bundleId,
 			threadIds,

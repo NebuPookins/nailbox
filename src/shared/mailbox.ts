@@ -80,16 +80,29 @@ export function listedThreads(threads: readonly MailboxThread[], hideUntilFor: H
 	});
 }
 
+export interface ThreadListView {
+	readonly groups: readonly ThreadGroupDto[];
+	/** Every listed thread, including those that don't fit in any group's rows. */
+	readonly listedThreadIds: ReadonlySet<string>;
+}
+
 /** The grouped thread list as of `now`, with at most maxItemsPerGroup rows in each group. */
-export function mailboxView(mailbox: Mailbox, now: number, maxItemsPerGroup: number): ThreadGroupDto[] {
+export function threadListViewOf(mailbox: Mailbox, now: number, maxItemsPerGroup: number): ThreadListView {
 	const hideUntilFor = hideUntilLookup(mailbox.hideUntils);
-	return groupThreads(
-		listedThreads(mailbox.threads, hideUntilFor, now),
+	const threads = listedThreads(mailbox.threads, hideUntilFor, now);
+	const groups = groupThreads(
+		threads,
 		mailbox.bundles.map((bundle) => ({...bundle, threadIds: [...bundle.threadIds]})),
 		mailbox.groupingRules,
 		hideUntilComparator(hideUntilFor, now),
 		maxItemsPerGroup,
 	);
+	return {groups, listedThreadIds: new Set(threads.map((thread) => thread.threadId))};
+}
+
+/** The groups of threadListViewOf. */
+export function mailboxView(mailbox: Mailbox, now: number, maxItemsPerGroup: number): readonly ThreadGroupDto[] {
+	return threadListViewOf(mailbox, now, maxItemsPerGroup).groups;
 }
 
 /** threadIds plus every thread bundled with any of them. */

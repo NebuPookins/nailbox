@@ -1,4 +1,5 @@
-import type { BundleSummary, NoReplyNeededPayload, ThreadOpenPayload } from './thread_grouping.js';
+import type { NoReplyNeededPayload, ThreadOpenPayload } from './thread_grouping.js';
+import type { BundleSummaryDto } from '../shared/types/thread.js';
 
 interface ThreadActionController {
 	deleteThread(threadId: string): Promise<unknown>;
@@ -31,7 +32,7 @@ export function createThreadListController({
 }: {
 	openLabelPicker(threadSummary: ThreadPayload): void;
 	openLaterPicker(threadId: string, subject: string): void;
-	openLaterPickerForBundle(bundleSummary: BundleSummary): void;
+	openLaterPickerForBundle(bundleSummary: BundleSummaryDto): void;
 	openThreadViewer(threadSummary: ThreadViewPayload): unknown;
 	reportError(error: unknown): void;
 	threadActionController: ThreadActionController;
@@ -94,7 +95,7 @@ export function createThreadListController({
 			openLaterPicker(threadSummary.threadId, threadSummary.subject);
 		},
 
-		openLaterPickerForBundle(bundleSummary: BundleSummary) {
+		openLaterPickerForBundle(bundleSummary: BundleSummaryDto) {
 			openLaterPickerForBundle(bundleSummary);
 		},
 

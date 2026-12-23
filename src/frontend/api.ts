@@ -1,4 +1,4 @@
-import type { ThreadGroup } from './thread_grouping.js';
+import type { Mailbox } from '../shared/mailbox.js';
 import type { GroupingRulesConfig } from '../shared/types/grouping_rules.js';
 import { z } from 'zod';
 import { RENDER_MODES, type RenderMode } from '../server/types/config.js';
@@ -16,11 +16,10 @@ interface RequestOptions {
 	headers?: Record<string, string>;
 }
 
-export interface HideUntilValue {
-	type: 'timestamp' | 'when-i-have-time';
-	/** Unix timestamp in milliseconds; only present when type is 'timestamp'. */
-	value?: number;
-}
+export type HideUntilValue =
+	/** value is a Unix timestamp in milliseconds. */
+	| {type: 'timestamp'; value: number}
+	| {type: 'when-i-have-time'};
 
 export interface Rfc2822Payload {
 	myEmail: string;
@@ -91,53 +90,6 @@ const personSchema = z.object({
 	email: z.string().optional(),
 });
 
-const visibilitySchema = z.enum(['updated', 'visible', 'when-i-have-time', 'hidden', 'stale']);
-
-const threadSummarySchema = z.object({
-	type: z.literal('thread').optional(),
-	threadId: z.string(),
-	senders: z.array(personSchema),
-	receivers: z.array(personSchema),
-	lastUpdated: z.number(),
-	subject: z.string(),
-	snippet: z.string().nullable(),
-	messageIds: z.array(z.string()),
-	labelIds: z.array(z.string()),
-	visibility: visibilitySchema,
-	totalTimeToReadSeconds: z.number(),
-	recentMessageReadTimeSeconds: z.number(),
-	awaitingReply: z.boolean(),
-	starred: z.boolean(),
-}).passthrough();
-
-const bundleSummarySchema = z.object({
-	type: z.literal('bundle'),
-	bundleId: z.string(),
-	threadIds: z.array(z.string()),
-	senders: z.array(personSchema),
-	lastUpdated: z.number(),
-	subject: z.string().optional(),
-	snippet: z.string().nullable().optional(),
-	visibility: visibilitySchema,
-	threadCount: z.number(),
-	memberThreads: z.array(threadSummarySchema).optional(),
-	totalTimeToReadSeconds: z.number(),
-	recentMessageReadTimeSeconds: z.number(),
-	awaitingReply: z.boolean(),
-	starred: z.boolean(),
-}).passthrough();
-
-const threadRowItemSchema = z.union([threadSummarySchema, bundleSummarySchema]);
-
-const threadGroupSchema = z.object({
-	label: z.string(),
-	threads: z.array(threadSummarySchema),
-	items: z.array(threadRowItemSchema).optional(),
-	sortType: z.enum(['mostRecent', 'shortest']).optional(),
-}).passthrough();
-
-const groupedThreadsResponseSchema = z.array(threadGroupSchema);
-
 const groupingRulesConfigSchema = z.object({
 	rules: z.array(z.object({
 		name: z.string(),
@@ -148,6 +100,40 @@ const groupingRulesConfigSchema = z.object({
 			value: z.string(),
 		})),
 	})),
+});
+
+const followUpSchema = z.discriminatedUnion('kind', [
+	z.object({kind: z.literal('untracked')}),
+	z.object({kind: z.literal('replied'), raiseAt: z.number(), hiddenUntilRaisedIfNotReal: z.boolean()}),
+	z.object({kind: z.literal('waiting'), raiseAt: z.number(), hiddenUntilRaised: z.boolean()}),
+]);
+
+const setHideUntilSchema = z.discriminatedUnion('type', [
+	z.object({type: z.literal('timestamp'), value: z.union([z.string(), z.number()]), hiddenOn: z.number()}),
+	z.object({type: z.literal('when-i-have-time'), hiddenOn: z.number()}),
+]);
+
+const mailboxSchema: z.ZodType<Mailbox> = z.object({
+	threads: z.array(z.object({
+		threadId: z.string(),
+		senders: z.array(personSchema),
+		receivers: z.array(personSchema),
+		lastUpdated: z.number(),
+		subject: z.string(),
+		snippet: z.string().nullable(),
+		messageIds: z.array(z.string()),
+		labelIds: z.array(z.string()),
+		totalTimeToReadSeconds: z.number(),
+		recentMessageReadTimeSeconds: z.number(),
+		followUp: followUpSchema,
+	})),
+	hideUntils: z.record(z.string(), setHideUntilSchema),
+	bundles: z.array(z.object({
+		bundleId: z.string(),
+		threadIds: z.array(z.string()),
+		createdAt: z.number(),
+	})),
+	groupingRules: groupingRulesConfigSchema,
 });
 
 const trustedImageSendersSchema = z.array(z.string());
@@ -307,9 +293,10 @@ export function createAppApi() {
 				method: 'POST',
 			});
 		},
-		createBundle(threadIds: string[]): Promise<Result<CreateBundleResponse>> {
+		/** Repeating it with the same id and threads doesn't create a second bundle. */
+		createBundle(bundleId: string, threadIds: readonly string[]): Promise<Result<CreateBundleResponse>> {
 			return request('/api/bundles', {
-				body: JSON.stringify({threadIds}),
+				body: JSON.stringify({bundleId, threadIds}),
 				method: 'POST',
 			}).then(result => {
 				if (!result.ok) return result;
@@ -423,15 +410,17 @@ export function createAppApi() {
 				}
 			});
 		},
-		loadGroupedThreads(): Promise<Result<ThreadGroup[]>> {
-			return request('/api/threads/grouped', {
+		/** The facts the thread list is derived from; see Mailbox. */
+		loadMailbox(): Promise<Result<Mailbox>> {
+			return request('/api/mailbox', {
 				method: 'GET',
 			}).then(result => {
 				if (!result.ok) return result;
-				const parseResult = groupedThreadsResponseSchema.safeParse(result.value);
+				const parseResult = mailboxSchema.safeParse(result.value);
 				if (parseResult.success) {
-					return { ok: true, value: parseResult.data as ThreadGroup[] };
+					return { ok: true, value: parseResult.data };
 				} else {
+					console.error('GET /api/mailbox sent an unexpected response', parseResult.error);
 					return { ok: false, error: new Error(parseResult.error.message) };
 				}
 			});

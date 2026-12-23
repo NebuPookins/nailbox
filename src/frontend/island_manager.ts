@@ -1,6 +1,8 @@
 import type { Messenger, MsgHandle } from './messenger_shim.js';
 import { filterSelectableLabels } from './thread_action_controller.js';
-import type { NoReplyNeededPayload, SetStarredPayload, ThreadGroup, ThreadOpenPayload, ThreadRowItem } from './thread_grouping.js';
+import type { NoReplyNeededPayload, SetStarredPayload, ThreadOpenPayload } from './thread_grouping.js';
+import type { ThreadRowItem } from '../shared/types/thread.js';
+import type { ThreadListView } from '../shared/mailbox.js';
 import type { GroupingRulesConfig } from '../shared/types/grouping_rules.js';
 import type { HideUntilValue } from './api.js';
 import type { GroupingRulesDebugIsland } from './grouping_rules_debug_island.js';
@@ -50,7 +52,7 @@ interface LabelPickerIsland {
 }
 
 interface ThreadListIsland {
-	setGroups(groups: readonly ThreadGroup[], pendingStarThreadIds: ReadonlySet<string>): void;
+	setView(view: ThreadListView, pendingStarThreadIds: ReadonlySet<string>): void;
 	setLabels(labels: LabelData[]): void;
 }
 
@@ -373,7 +375,7 @@ export function createIslandManager({
 	function clearThreadList() {
 		var islandState = ensureThreadListIsland();
 		if (islandState) {
-			islandState.instance.setGroups([], new Set());
+			islandState.instance.setView({ groups: [], listedThreadIds: new Set() }, new Set());
 		}
 	}
 

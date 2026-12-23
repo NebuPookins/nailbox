@@ -1,6 +1,9 @@
 import { AppApi, JsonValue, Result } from "./api.js";
 import type { Messenger, MsgHandle, AnnouncementAction } from "./messenger_shim.js";
-import type { RemovalTarget } from "./thread_list_state.js";
+import type { ThreadListStore } from "./thread_list_store.js";
+import { asNotARealReply } from "../shared/follow_up.js";
+import { captureThreads, inboxBundleThreadIds, type CapturedThread, type InboxExit, type MailboxAction } from "../shared/mailbox_actions.js";
+import { newBundleId } from "../shared/bundle_id.js";
 import type { NoReplyNeededPayload } from "./thread_grouping.js";
 
 interface Label {
@@ -80,69 +83,69 @@ export function filterSelectableLabels(labels: Label[]): Label[] {
 export function createThreadActionController({
 	appApi,
 	messengerGetter,
-	withRemoval,
+	threadList,
 }: {
 	appApi: AppApi
 	messengerGetter: () => Messenger;
-	/** Wraps a request that removes a row so the row can vanish immediately and come back if the request fails. */
-	withRemoval?: <T>(target: RemovalTarget, request: () => Promise<Result<T>>) => Promise<Result<T>>;
+	/** Shows each action's outcome at once, and reverts it if the request fails. */
+	threadList: Pick<ThreadListStore, 'mailbox' | 'begin' | 'run'>;
 }) {
-	async function runRemoval<T>(
-		target: RemovalTarget,
-		request: () => Promise<Result<T>>,
-	): Promise<Result<T>> {
-		return withRemoval
-			? withRemoval(target, () => attemptRequest(request))
-			: attemptRequest(request);
+	function capture(threadIds: readonly string[]): CapturedThread[] {
+		const mailbox = threadList.mailbox();
+		return mailbox === null ? [] : captureThreads(mailbox, threadIds);
+	}
+
+	/** The action(s) that undo a thread leaving the inbox. */
+	function restoring(captured: readonly CapturedThread[], removedLabelIds: readonly string[] = []): MailboxAction[] {
+		return captured.length === 0 ? [] : [{ type: 'restore', threads: captured, removedLabelIds }];
+	}
+
+	function leavingInbox(threadIds: readonly string[], to: InboxExit): MailboxAction[] {
+		return [{ type: 'leave-inbox', threadIds, to }];
 	}
 
 	async function runThreadAction<T>({
 		threadId,
 		startMessage,
 		successMessage,
+		actions,
 		request,
-		undoRequest,
-		undoStartMessage,
-		undoSuccessMessage,
-		removesRow = true,
+		undo,
 	}: {
 		threadId: string;
 		startMessage: string;
 		successMessage: string;
+		/** How the list changes, shown before the server answers. */
+		actions: readonly MailboxAction[];
 		request: () => Promise<Result<T>>;
-		/** Gets what the request returned, so undo can use it. */
-		undoRequest?: (value: T) => Promise<Result<JsonValue>>;
-		undoStartMessage?: string;
-		undoSuccessMessage?: string;
-		/**
-		 * Whether the action takes the thread out of the list. If not (the
-		 * thread may stay in some group), the list is left to the refresh the
-		 * server triggers.
-		 */
-		removesRow?: boolean;
+		/** Both functions get what the request returned. */
+		undo: {
+			actions: (value: T) => readonly MailboxAction[];
+			request: (value: T) => Promise<Result<JsonValue>>;
+			startMessage: string;
+			successMessage: string;
+		};
 	}): Promise<ActionResult> {
 		const actionMessenger = messengerGetter().info(startMessage);
 		if (!threadId) {
 			return reportMissingThreadId(actionMessenger);
 		}
-		const result: Result<T> = removesRow
-			? await runRemoval({ kind: 'thread', threadId }, request)
-			: await attemptRequest(request);
+		const result = await threadList.run(actions, () => attemptRequest(request));
 		if (!result.ok) {
 			return reportFailedRequest(actionMessenger, result.error);
 		}
-		const undoAction: AnnouncementAction | null = undoRequest ? {
+		const undoAction: AnnouncementAction = {
 			label: 'Undo',
 			onClick: async () => {
-				actionMessenger.update({ type: 'info', message: undoStartMessage || 'Undoing...' });
-				const undoResult = await attemptRequest(() => undoRequest(result.value));
+				actionMessenger.update({ type: 'info', message: undo.startMessage });
+				const undoResult = await threadList.run(undo.actions(result.value), () => attemptRequest(() => undo.request(result.value)));
 				if (!undoResult.ok) {
 					actionMessenger.update({ type: 'error', message: undoResult.error.message || 'Undo failed.' });
 				} else {
-					actionMessenger.update({ type: 'success', message: undoSuccessMessage || 'Undone.' });
+					actionMessenger.update({ type: 'success', message: undo.successMessage });
 				}
 			},
-		} : null;
+		};
 		actionMessenger.update({ type: 'success', message: successMessage, action: undoAction });
 		return {
 			ok: true,
@@ -184,65 +187,94 @@ export function createThreadActionController({
 		return Array.isArray(v.threadIds) ? v.threadIds.filter((id): id is string => typeof id === 'string') : [];
 	}
 
-	async function undoThreadList(threadIds: string[], actionMessenger: MsgHandle, startMsg: string, doneMsg: string): Promise<void> {
+	/**
+	 * Puts the threads back in the inbox one request at a time, showing them all
+	 * back at once; those not restored after a failure go away again.
+	 */
+	async function undoThreadList(threadIds: string[], captured: readonly CapturedThread[], actionMessenger: MsgHandle, startMsg: string, doneMsg: string): Promise<void> {
 		actionMessenger.update({ type: 'info', message: startMsg });
-		for (const threadId of threadIds) {
+		const settles = threadList.begin(threadIds.map((threadId): MailboxAction => ({
+			type: 'restore',
+			threads: captured.filter(({ thread }) => thread.threadId === threadId),
+			removedLabelIds: [],
+		})));
+		for (const [index, threadId] of threadIds.entries()) {
 			const r = await attemptRequest(() => appApi.unarchiveThread(threadId));
 			if (!r.ok) {
+				settles.slice(index).forEach((settle) => settle(false));
 				actionMessenger.update({ type: 'error', message: `Undo failed for thread ${threadId}.` });
 				return;
 			}
+			settles[index](true);
 		}
 		actionMessenger.update({ type: 'success', message: doneMsg });
 	}
 
 	return {
 		archiveThread(threadId: string) {
+			const captured = capture([threadId]);
 			return runThreadAction({
 				threadId,
 				startMessage: `Archiving thread ${threadId}...`,
 				successMessage: defaultSuccessMessage('archived', threadId),
+				actions: leavingInbox([threadId], { kind: 'archive' }),
 				request: () => appApi.archiveThread(threadId),
-				undoRequest: () => appApi.unarchiveThread(threadId),
-				undoStartMessage: `Restoring thread ${threadId}...`,
-				undoSuccessMessage: `Restored thread ${threadId} to inbox.`,
+				undo: {
+					actions: () => restoring(captured),
+					request: () => appApi.unarchiveThread(threadId),
+					startMessage: `Restoring thread ${threadId}...`,
+					successMessage: `Restored thread ${threadId} to inbox.`,
+				},
 			});
 		},
 		deleteThread(threadId: string) {
+			const captured = capture([threadId]);
 			return runThreadAction({
 				threadId,
 				startMessage: `Deleting thread ${threadId}...`,
 				successMessage: `Successfully deleted message ${threadId}`,
+				actions: leavingInbox([threadId], { kind: 'trash' }),
 				request: () => appApi.deleteThread(threadId),
-				undoRequest: () => appApi.untrashThread(threadId),
-				undoStartMessage: `Restoring thread ${threadId}...`,
-				undoSuccessMessage: `Restored thread ${threadId} to inbox.`,
+				undo: {
+					actions: () => restoring(captured),
+					request: () => appApi.untrashThread(threadId),
+					startMessage: `Restoring thread ${threadId}...`,
+					successMessage: `Restored thread ${threadId} to inbox.`,
+				},
 			});
 		},
 		markThreadAsSpam(threadId: string) {
+			const captured = capture([threadId]);
 			return runThreadAction({
 				threadId,
 				startMessage: `Reporting thread ${threadId} as spam...`,
 				successMessage: `Successfully reported thread ${threadId} as spam.`,
+				actions: leavingInbox([threadId], { kind: 'spam' }),
 				request: () => appApi.markThreadAsSpam(threadId),
-				undoRequest: () => appApi.unspamThread(threadId),
-				undoStartMessage: `Removing spam report for thread ${threadId}...`,
-				undoSuccessMessage: `Removed spam report for thread ${threadId}.`,
+				undo: {
+					actions: () => restoring(captured),
+					request: () => appApi.unspamThread(threadId),
+					startMessage: `Removing spam report for thread ${threadId}...`,
+					successMessage: `Removed spam report for thread ${threadId}.`,
+				},
 			});
 		},
 		archiveBundle(bundleId: string) {
+			const mailbox = threadList.mailbox();
+			const inboxThreadIds = mailbox === null ? [] : inboxBundleThreadIds(mailbox, bundleId);
+			const captured = capture(inboxThreadIds);
 			return runBundleAction({
 				bundleId,
 				startMessage: `Archiving bundle ${bundleId}...`,
 				successMessage: `Successfully archived bundle.`,
-				request: () => runRemoval({ kind: 'bundle', bundleId }, () => appApi.archiveBundle(bundleId)),
+				request: () => threadList.run(leavingInbox(inboxThreadIds, { kind: 'archive' }), () => attemptRequest(() => appApi.archiveBundle(bundleId))),
 				makeUndo: (result, actionMessenger) => {
 					const threadIds = extractThreadIds(result);
 					if (threadIds.length === 0) return null;
 					return {
 						label: 'Undo',
 						onClick: async () => {
-							await undoThreadList(threadIds, actionMessenger, `Restoring ${threadIds.length} threads...`, `Restored ${threadIds.length} threads to inbox.`);
+							await undoThreadList(threadIds, captured, actionMessenger, `Restoring ${threadIds.length} threads...`, `Restored ${threadIds.length} threads to inbox.`);
 						},
 					};
 				},
@@ -253,7 +285,7 @@ export function createThreadActionController({
 				bundleId,
 				startMessage: `Ungrouping bundle ${bundleId}...`,
 				successMessage: `Bundle ungrouped.`,
-				request: () => attemptRequest(() => appApi.deleteBundle(bundleId)),
+				request: () => threadList.run([{ type: 'delete-bundle', bundleId }], () => attemptRequest(() => appApi.deleteBundle(bundleId))),
 				makeUndo: (result, actionMessenger) => {
 					const threadIds = extractThreadIds(result);
 					if (threadIds.length === 0) return null;
@@ -261,7 +293,11 @@ export function createThreadActionController({
 						label: 'Undo',
 						onClick: async () => {
 							actionMessenger.update({ type: 'info', message: `Regrouping ${threadIds.length} threads...` });
-							const r = await attemptRequest(() => appApi.createBundle(threadIds));
+							const newId = newBundleId((bytes) => crypto.getRandomValues(bytes));
+							const r = await threadList.run(
+								[{ type: 'create-bundle', bundle: { bundleId: newId, threadIds, createdAt: Date.now() } }],
+								() => attemptRequest(() => appApi.createBundle(newId, threadIds)),
+							);
 							if (!r.ok) {
 								actionMessenger.update({ type: 'error', message: 'Failed to regroup bundle.' });
 							} else {
@@ -273,16 +309,20 @@ export function createThreadActionController({
 			});
 		},
 		/** Stops the follow-up reminder for my latest message in the thread; Undo turns it back on. */
-		markNoReplyNeeded({ threadId, inInbox }: NoReplyNeededPayload) {
+		markNoReplyNeeded({ threadId }: NoReplyNeededPayload) {
+			const captured = capture([threadId]);
 			return runThreadAction({
 				threadId,
 				startMessage: `Marking thread ${threadId} as needing no reply...`,
 				successMessage: `Stopped waiting for a reply in thread ${threadId}.`,
+				actions: captured.map((one): MailboxAction => ({ type: 'set-follow-up', captured: one, followUp: { kind: 'untracked' } })),
 				request: () => appApi.markNoReplyNeeded(threadId),
-				undoRequest: () => appApi.unmarkNoReplyNeeded(threadId),
-				undoStartMessage: `Waiting for a reply in thread ${threadId} again...`,
-				undoSuccessMessage: `Waiting for a reply in thread ${threadId} again.`,
-				removesRow: !inInbox,
+				undo: {
+					actions: () => captured.map((one): MailboxAction => ({ type: 'set-follow-up', captured: one, followUp: one.thread.followUp })),
+					request: () => appApi.unmarkNoReplyNeeded(threadId),
+					startMessage: `Waiting for a reply in thread ${threadId} again...`,
+					successMessage: `Waiting for a reply in thread ${threadId} again.`,
+				},
 			});
 		},
 		/**
@@ -290,27 +330,36 @@ export function createThreadActionController({
 		 * counting, so the thread waits for a reply again; Undo makes them count.
 		 */
 		markNotARealReply(threadId: string) {
+			const captured = capture([threadId]);
 			return runThreadAction({
 				threadId,
 				startMessage: `Marking the reply in thread ${threadId} as not a real reply...`,
 				successMessage: `Waiting for a real reply in thread ${threadId}.`,
+				actions: captured.map((one): MailboxAction => ({ type: 'set-follow-up', captured: one, followUp: asNotARealReply(one.thread.followUp) })),
 				request: () => appApi.markNotARealReply(threadId),
-				undoRequest: ({ messageIds }) => appApi.unmarkNotARealReply(threadId, messageIds),
-				undoStartMessage: `Counting the reply in thread ${threadId} again...`,
-				undoSuccessMessage: `The reply in thread ${threadId} counts again.`,
-				// Usually hides the thread until the reminder fires; a refetch brings it back if it was already raised.
-				removesRow: true,
+				undo: {
+					actions: () => captured.map((one): MailboxAction => ({ type: 'set-follow-up', captured: one, followUp: one.thread.followUp })),
+					request: ({ messageIds }) => appApi.unmarkNotARealReply(threadId, messageIds),
+					startMessage: `Counting the reply in thread ${threadId} again...`,
+					successMessage: `The reply in thread ${threadId} counts again.`,
+				},
 			});
 		},
 		moveThreadToLabel(threadId: string, labelId: string) {
+			const captured = capture([threadId]);
 			return runThreadAction({
 				threadId,
 				startMessage: `Moving thread ${threadId} to label...`,
 				successMessage: `Successfully moved thread ${threadId} to label.`,
+				actions: leavingInbox([threadId], { kind: 'label', labelId }),
 				request: () => appApi.moveThreadToLabel(threadId, labelId),
-				undoRequest: (move) => appApi.unmoveThread(threadId, move),
-				undoStartMessage: `Moving thread ${threadId} back to inbox...`,
-				undoSuccessMessage: `Moved thread ${threadId} back to inbox.`,
+				undo: {
+					// The move also marked it read, which the server's undo leaves so.
+					actions: (move) => restoring(captured, [...move.addedLabelIds, 'UNREAD']),
+					request: (move) => appApi.unmoveThread(threadId, move),
+					startMessage: `Moving thread ${threadId} back to inbox...`,
+					successMessage: `Moved thread ${threadId} back to inbox.`,
+				},
 			});
 		},
 		openLabelPicker({

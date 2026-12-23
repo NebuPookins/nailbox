@@ -133,7 +133,12 @@ test('followUpOf says when a thread I wrote in is raised, or that a reply or not
 	const of = (messages, state = emptyFollowUpState(0)) => followUpOf({ threadId: 't1', facts: factsOf(messages), state, businessDays: 3 });
 
 	assert.deepEqual(of([sent]), { kind: 'waiting', raiseAt: wednesday3pm, hiddenUntilRaised: false });
-	assert.deepEqual(of(replied), { kind: 'replied', raiseAt: wednesday3pm });
+	assert.deepEqual(of(replied), { kind: 'replied', raiseAt: wednesday3pm, hiddenUntilRaisedIfNotReal: true });
+	// The newest message is from someone else, so it isn't what "Not a real reply" ignores.
+	const followedByOther = [...replied, receivedFrom({ id: 'r2', from: 'other@example.com', at: FRIDAY_3PM + 2 })];
+	assert.deepEqual(of(followedByOther), { kind: 'replied', raiseAt: wednesday3pm, hiddenUntilRaisedIfNotReal: false });
+	// Unless that one is already ignored.
+	assert.deepEqual(of(followedByOther, ignoreReplies(emptyFollowUpState(0), 't1', ['r2'])), { kind: 'replied', raiseAt: wednesday3pm, hiddenUntilRaisedIfNotReal: true });
 	assert.deepEqual(of(replied, ignoreReplies(emptyFollowUpState(0), 't1', ['r1'])), { kind: 'waiting', raiseAt: wednesday3pm, hiddenUntilRaised: true });
 	assert.deepEqual(of([sent], markNoReplyNeeded(emptyFollowUpState(0), 't1', 's1')), { kind: 'untracked' });
 	assert.deepEqual(of([receivedFrom({ id: 'r0', from: ALICE, at: FRIDAY_3PM })]), { kind: 'untracked' });
@@ -144,7 +149,7 @@ test('followUpStatusAt raises a waiting thread from raiseAt on, and never a repl
 
 	assert.deepEqual(followUpStatusAt(waiting, FRIDAY_3PM - 1), { kind: 'waiting', hiddenUntilRaised: true });
 	assert.deepEqual(followUpStatusAt(waiting, FRIDAY_3PM), { kind: 'raised' });
-	assert.deepEqual(followUpStatusAt({ kind: 'replied', raiseAt: FRIDAY_3PM }, FRIDAY_3PM + DAY), { kind: 'untracked' });
+	assert.deepEqual(followUpStatusAt({ kind: 'replied', raiseAt: FRIDAY_3PM, hiddenUntilRaisedIfNotReal: false }, FRIDAY_3PM + DAY), { kind: 'untracked' });
 });
 
 function summaryOf(messageData, labelIds) {

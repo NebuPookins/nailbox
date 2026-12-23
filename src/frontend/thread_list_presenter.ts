@@ -1,4 +1,4 @@
-import type { ThreadRowItem } from './thread_grouping.js';
+import type { ThreadRowItem } from '../shared/types/thread.js';
 
 interface Label { id: string; name?: string; type?: string; }
 interface ThreadData { labelIds?: string[]; }

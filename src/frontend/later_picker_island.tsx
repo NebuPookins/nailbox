@@ -35,7 +35,7 @@ function LaterPickerApp({ notify, onDismiss, state }: LaterPickerAppProps) {
 			notify?.error?.('Tried to hide thread, but no target was found.');
 			return;
 		}
-		const hideUntil = resolveHideUntilPreset(presetValue) as HideUntilValue | null;
+		const hideUntil = resolveHideUntilPreset(presetValue);
 		if (!hideUntil) {
 			notify?.error?.(`Forgot to implement ${presetValue}`);
 			return;

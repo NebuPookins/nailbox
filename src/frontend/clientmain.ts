@@ -13,18 +13,10 @@ import { wireModals } from './modal_wiring.js';
 import { createThreadUpdatesSocket } from './thread_updates_socket.js';
 import { type ThreadOpenPayload } from './thread_grouping.js';
 import type { GroupingRulesConfig } from '../shared/types/grouping_rules.js';
-import {
-	initialThreadListState,
-	changeConfirmed,
-	changeFailed,
-	changeStarted,
-	pendingStarThreadIds,
-	snapshotReceived,
-	snapshotRequested,
-	visibleGroups,
-	type PendingEffect,
-	type RemovalTarget,
-} from './thread_list_state.js';
+import { createThreadListStore } from './thread_list_store.js';
+import { bundleThreadIds, inboxBundleThreadIds, type MailboxAction } from '../shared/mailbox_actions.js';
+import type { SetHideUntil, ThreadListView } from '../shared/mailbox.js';
+import { newBundleId } from '../shared/bundle_id.js';
 import type { Result, ThreadDataResponse } from './api.js';
 import type { LabelResponse, HideUntilValue, AppApi } from './api.js';
 
@@ -83,9 +75,7 @@ document.addEventListener('DOMContentLoaded', function() {
 	var groupingRulesCache: GroupingRulesConfig = { rules: [] };
 	var threadRefreshInFlight = false;
 	var pendingThreadRefresh = false;
-	// Only ever reassigned to the result of a thread_list_state transition.
-	var threadListState = initialThreadListState();
-	var nextChangeNumber = 0;
+	var threadList = createThreadListStore({ now: function() { return Date.now(); }, render: renderThreadList });
 
 	String.prototype.hashCode = function(this: string): number {
 		var hash = 0;
@@ -118,11 +108,13 @@ document.addEventListener('DOMContentLoaded', function() {
 
 function renderSetupNeededState(message?: string): void {
 		authShellIsland.setSetupNeeded(message);
+		threadList.discard();
 		islands.clearThreadList();
 	}
 
 	function renderDisconnectedState(message?: string): void {
 		authShellIsland.setDisconnected(message);
+		threadList.discard();
 		islands.clearThreadList();
 	}
 
@@ -196,43 +188,12 @@ function renderSetupNeededState(message?: string): void {
 		});
 	}
 
-	/** Shows the server's latest snapshot minus the removals that it may not reflect yet. */
-	function renderThreadList(): void {
-		const groups = visibleGroups(threadListState);
+	function renderThreadList(view: ThreadListView, pendingStarThreadIds: ReadonlySet<string>): void {
 		var islandState = islands.ensureThreadListIsland();
 		if (islandState) {
-			islandState.instance.setGroups(groups, pendingStarThreadIds(threadListState));
+			islandState.instance.setView(view, pendingStarThreadIds);
 		}
-		authShellIsland.showThreadListState(groups.length === 0);
-	}
-
-	/**
-	 * Shows the effect immediately, then keeps it or reverts depending on how the request ends.
-	 * A rejected request counts as a failure and is rethrown.
-	 */
-	async function withPendingChange<T>(effect: PendingEffect, request: () => Promise<Result<T>>): Promise<Result<T>> {
-		nextChangeNumber += 1;
-		const changeId = 'change-' + nextChangeNumber;
-		threadListState = changeStarted(threadListState, changeId, effect);
-		renderThreadList();
-		try {
-			const result = await request();
-			threadListState = result.ok
-				? changeConfirmed(threadListState, changeId)
-				: changeFailed(threadListState, changeId);
-			renderThreadList();
-			return result;
-		} catch (error) {
-			console.error('Pending change request threw', { effect }, error);
-			threadListState = changeFailed(threadListState, changeId);
-			renderThreadList();
-			throw error;
-		}
-	}
-
-	/** Hides the target immediately; see withPendingChange. */
-	function withRemoval<T>(target: RemovalTarget, request: () => Promise<Result<T>>): Promise<Result<T>> {
-		return withPendingChange({ kind: 'remove', target }, request);
+		authShellIsland.showThreadListState(view.groups.length === 0);
 	}
 
 	async function updateUiWithThreadsFromServer(updateMessenger: MsgHandle): Promise<void> {
@@ -241,9 +202,8 @@ function renderSetupNeededState(message?: string): void {
 			type: 'info',
 			message: 'Downloading threads from local cache...'
 		});
-		const [requestedState, requestedAt] = snapshotRequested(threadListState);
-		threadListState = requestedState;
-		const result = await appApi.loadGroupedThreads();
+		const requestedAt = threadList.snapshotRequested();
+		const result = await appApi.loadMailbox();
 		if (!result.ok) {
 			authShellIsland.setError();
 			console.error('Failed to load threads from the server', result.error);
@@ -253,9 +213,8 @@ function renderSetupNeededState(message?: string): void {
 			});
 			return;
 		}
-		threadListState = snapshotReceived(threadListState, result.value, requestedAt);
-		renderThreadList();
-		if (visibleGroups(threadListState).length === 0) {
+		const view = threadList.snapshotReceived(result.value, requestedAt);
+		if (view.groups.length === 0) {
 			authShellIsland.setEmpty();
 		} else {
 			authShellIsland.setIdle();
@@ -284,6 +243,7 @@ function renderSetupNeededState(message?: string): void {
 		}
 	}
 
+	const TIME_TICK_MS = 60 * 1000;
 	const THREAD_DATA_MAX_ATTEMPTS = 5;
 	const THREAD_DATA_RETRY_BASE_DELAY_MS = 500;
 
@@ -303,6 +263,11 @@ function renderSetupNeededState(message?: string): void {
 		});
 	}
 
+	/** The hide-until as of now, the moment the user chose it. */
+	function hideUntilFromNow(value: HideUntilValue): SetHideUntil {
+		return { ...value, hiddenOn: Date.now() };
+	}
+
 	function showLaterPicker(threadId: string, subject: string): boolean {
 		var islandState = islands.ensureLaterPickerIsland();
 		if (!threadId) {
@@ -317,7 +282,10 @@ function renderSetupNeededState(message?: string): void {
 		islandState.instance.open({
 			onHideThread: async function(selectedThreadId: string, hideUntil: HideUntilValue) {
 				var updateMsg = messengerGetter().info('Hiding thread ' + selectedThreadId + '.');
-				const result = await withRemoval({ kind: 'thread', threadId: selectedThreadId }, function() { return appApi.hideThread(selectedThreadId, hideUntil); });
+				const result = await threadList.run(
+					[{ type: 'hide', threadIds: [selectedThreadId], hideUntil: hideUntilFromNow(hideUntil) }],
+					function() { return appApi.hideThread(selectedThreadId, hideUntil); },
+				);
 				if (!result.ok) {
 					updateMsg.update({ type: 'error', message: result.error.message || 'Failed to hide thread.' });
 					return;
@@ -376,7 +344,11 @@ function renderSetupNeededState(message?: string): void {
 			bundleId: bundleId,
 			onHideBundle: async function(selectedBundleId: string, hideUntil: HideUntilValue) {
 				var updateMsg = messengerGetter().info('Hiding bundle ' + selectedBundleId + '.');
-				const result = await withRemoval({ kind: 'bundle', bundleId: selectedBundleId }, function() { return appApi.hideBundle(selectedBundleId, hideUntil); });
+				const mailbox = threadList.mailbox();
+				const result = await threadList.run(
+					mailbox === null ? [] : [{ type: 'hide', threadIds: bundleThreadIds(mailbox, selectedBundleId), hideUntil: hideUntilFromNow(hideUntil) }],
+					function() { return appApi.hideBundle(selectedBundleId, hideUntil); },
+				);
 				if (!result.ok) {
 					updateMsg.update({ type: 'error', message: result.error.message || 'Failed to hide bundle.' });
 					return;
@@ -416,7 +388,7 @@ function renderSetupNeededState(message?: string): void {
 	var threadActionController = createThreadActionController({
 		appApi: appApi,
 		messengerGetter: messengerGetter,
-		withRemoval: withRemoval,
+		threadList: threadList,
 	});
 	var islands = createIslandManager({
 		frontendApi: frontendApi,
@@ -449,7 +421,7 @@ function renderSetupNeededState(message?: string): void {
 		onOpenThread: function(threadSummary) { threadListController.openThread(threadSummary); },
 		onSetStarred: async function({ threadId, starred }) {
 			var updateMsg = messengerGetter().info((starred ? 'Starring' : 'Unstarring') + ' thread ' + threadId + '...');
-			const result = await withPendingChange({ kind: 'set-starred', threadId, starred }, function() { return starred ? appApi.starThread(threadId) : appApi.unstarThread(threadId); });
+			const result = await threadList.run([{ type: 'set-starred', threadId, starred }], function() { return starred ? appApi.starThread(threadId) : appApi.unstarThread(threadId); });
 			if (!result.ok) {
 				updateMsg.update({ type: 'error', message: result.error.message || ('Failed to ' + (starred ? 'star' : 'unstar') + ' thread.') });
 				return;
@@ -459,7 +431,11 @@ function renderSetupNeededState(message?: string): void {
 			updateMsg.update({ type: 'success', message: starred ? 'Thread starred.' : 'Thread unstarred.' });
 		},
 		onCreateBundle: async function(threadIds: string[]) {
-			const result = await appApi.createBundle(threadIds);
+			const bundleId = newBundleId(function(bytes) { return crypto.getRandomValues(bytes); });
+			const result = await threadList.run(
+				[{ type: 'create-bundle', bundle: { bundleId, threadIds, createdAt: Date.now() } }],
+				function() { return appApi.createBundle(bundleId, threadIds); },
+			);
 			if (!result.ok) {
 				messengerGetter().error(result.error.message);
 				return;
@@ -467,7 +443,10 @@ function renderSetupNeededState(message?: string): void {
 			refreshThreadList();
 		},
 		onEditBundle: async function(bundleId: string, threadIds: string[], mergeBundleIds: string[]) {
-			const result = await appApi.updateBundle(bundleId, threadIds, mergeBundleIds);
+			const result = await threadList.run(
+				[{ type: 'update-bundle', bundleId, threadIds, mergeBundleIds }],
+				function() { return appApi.updateBundle(bundleId, threadIds, mergeBundleIds); },
+			);
 			if (!result.ok) {
 				messengerGetter().error(result.error.message);
 				return;
@@ -480,7 +459,11 @@ function renderSetupNeededState(message?: string): void {
 		onOpenLabelPickerForBundle: function(bundleSummary) { showLabelPickerForBundle(bundleSummary.bundleId); },
 		onMoveBundle: async function(bundleId: string, labelId: string) {
 			var updateMsg = messengerGetter().info('Labeling bundle ' + bundleId + '...');
-			const result = await withRemoval({ kind: 'bundle', bundleId }, function() { return appApi.addLabelToBundle(bundleId, labelId); });
+			const mailbox = threadList.mailbox();
+			const actions: MailboxAction[] = mailbox === null
+				? []
+				: [{ type: 'leave-inbox', threadIds: inboxBundleThreadIds(mailbox, bundleId), to: { kind: 'label', labelId } }];
+			const result = await threadList.run(actions, function() { return appApi.addLabelToBundle(bundleId, labelId); });
 			if (!result.ok) {
 				updateMsg.update({ type: 'error', message: result.error.message || 'Failed to label bundle.' });
 				return;
@@ -501,7 +484,7 @@ function renderSetupNeededState(message?: string): void {
 		onAddSenderRule: openSenderRulePicker,
 		onUngroup: async function(bundleId: string) {
 			var updateMsg = messengerGetter().info('Ungrouping bundle ' + bundleId + '...');
-			const result = await appApi.deleteBundle(bundleId);
+			const result = await threadList.run([{ type: 'delete-bundle', bundleId }], function() { return appApi.deleteBundle(bundleId); });
 			if (!result.ok) {
 				updateMsg.update({ type: 'error', message: result.error.message || 'Failed to ungroup bundle.' });
 				return;
@@ -709,6 +692,22 @@ function renderSetupNeededState(message?: string): void {
 		reportAsyncError: function(error: unknown) {
 			messengerGetter().error(error instanceof Error ? error.message : String(error));
 		},
+	});
+
+	// Snoozed threads reappear and reminders are raised as time passes. A new
+	// hour also reshuffles all the "when I have time" threads, of which the
+	// mailbox holds only this hour's top ones.
+	function onTimePassed(): void {
+		if (threadList.tick() && authStatus.connected) {
+			refreshThreadList();
+		}
+	}
+	setInterval(onTimePassed, TIME_TICK_MS);
+	// Phones freeze timers while the page is in the background.
+	document.addEventListener('visibilitychange', function() {
+		if (document.visibilityState === 'visible') {
+			onTimePassed();
+		}
 	});
 
 	appShellController.initialize().then(result => {

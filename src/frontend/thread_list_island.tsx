@@ -13,20 +13,14 @@ import { formatPerson } from './person_presenter.js';
 import { uniqBy } from '../../helpers/arrays.js';
 import { animatingRowKey, goneItems, groupsWithAnimatingRows, itemKey, type AnimatingRow } from './animating_rows.js';
 import {
-	type BundleSummary,
-	type ThreadGroup,
+	type ThreadListGroup,
 	type ThreadOpenPayload,
-	type ThreadRowItem,
 	type NoReplyNeededPayload,
 	type SetStarredPayload,
-	type ThreadSummary,
 } from './thread_grouping.js';
+import type { BundleSummaryDto, PersonDto, ThreadRowItem, ThreadSummaryDto } from '../shared/types/thread.js';
+import type { ThreadListView } from '../shared/mailbox.js';
 import { AWAITING_REPLY_GROUP } from '../shared/types/grouping_rules.js';
-
-interface Person {
-	name: string;
-	email: string;
-}
 
 interface LabelInfo {
 	id: string;
@@ -42,7 +36,7 @@ interface BundleLaterPickerPayload {
 	bundleId: string;
 }
 
-function renderParticipants(people: Person[]): string {
+function renderParticipants(people: PersonDto[]): string {
 	return (people || []).map(function(p) {
 		return p && p.name ? p.name : '';
 	}).filter(Boolean).join(' ');
@@ -54,7 +48,7 @@ function renderCountSuffix(items: unknown[], subtractAmount: number): string {
 }
 
 interface SenderSummaryProps {
-	senders: Person[];
+	senders: PersonDto[];
 	title: string;
 	onAddSenderRule: (senderEmail: string) => void;
 }
@@ -114,12 +108,12 @@ function StarredIcon() {
  * only offered then, as their Undo puts the thread back in the inbox; a thread
  * outside it is only listed because it is awaiting a reply.
  */
-function isInInbox(thread: ThreadSummary): boolean {
+function isInInbox(thread: ThreadSummaryDto): boolean {
 	return thread.labelIds.includes('INBOX');
 }
 
 interface ThreadRowProps {
-	thread: ThreadSummary;
+	thread: ThreadSummaryDto;
 	labels: LabelInfo[];
 	/** A star change for this thread is awaiting the server's answer. */
 	starPending: boolean;
@@ -272,7 +266,7 @@ function ThreadRow({ thread, labels, starPending, isRemoving, showNoReplyNeeded,
 								<button
 									className="btn btn-sm btn-outline-success no-reply-needed"
 									title="No reply needed"
-									onClick={function(e) { e.stopPropagation(); onNoReplyNeeded({ threadId: thread.threadId, inInbox: inInbox }); }}
+									onClick={function(e) { e.stopPropagation(); onNoReplyNeeded({ threadId: thread.threadId }); }}
 								>
 									<span className="bi bi-hourglass-bottom"></span>
 								</button>
@@ -346,7 +340,7 @@ function ThreadRow({ thread, labels, starPending, isRemoving, showNoReplyNeeded,
 }
 
 interface BundleRowProps {
-	bundle: BundleSummary;
+	bundle: BundleSummaryDto;
 	isExpanded: boolean;
 	isRemoving: boolean;
 	children?: React.ReactNode;
@@ -354,12 +348,12 @@ interface BundleRowProps {
 	isSelected?: boolean;
 	onAddSenderRule: (senderEmail: string) => void;
 	onArchive: (bundleId: string) => void;
-	onEdit: (bundle: BundleSummary) => void;
+	onEdit: (bundle: BundleSummaryDto) => void;
 	onOpenLaterPicker: (payload: BundleLaterPickerPayload) => void;
 	onOpenLabelPicker: (payload: BundleLaterPickerPayload) => void;
 	onUngroup: (bundleId: string) => void;
 	onToggleExpand: (bundleId: string) => void;
-	onToggleSelectBundle?: (bundle: BundleSummary) => void;
+	onToggleSelectBundle?: (bundle: BundleSummaryDto) => void;
 	onDebugGrouping: (item: ThreadRowItem) => void;
 }
 
@@ -370,7 +364,7 @@ function BundleRow({ bundle, isExpanded, isRemoving, children, showCheckbox, isS
 
 	const senders = Array.isArray(bundle.senders) ? bundle.senders : [];
 	// Archive all and Label all only act on members in the inbox.
-	const hasInboxMember = (bundle.memberThreads ?? []).some(isInInbox);
+	const hasInboxMember = bundle.memberThreads.some(isInInbox);
 
 	function handleRowClick(e: React.MouseEvent<HTMLDivElement>) {
 		if ((e.target as Element).closest('button, a, input, select, textarea, label')) {
@@ -554,7 +548,7 @@ function GroupNav({ groups, onSelectGroup }: GroupNavProps) {
 }
 
 interface ThreadListAppProps {
-	groups: readonly ThreadGroup[];
+	groups: readonly ThreadListGroup[];
 	labels: LabelInfo[];
 	pendingStarThreadIds: ReadonlySet<string>;
 	removingThreadIds: Set<string>;
@@ -626,14 +620,14 @@ function ThreadListApp({ groups, labels, pendingStarThreadIds, removingThreadIds
 		}
 	}
 
-	function handleEditBundle(bundle: BundleSummary) {
+	function handleEditBundle(bundle: BundleSummaryDto) {
 		setExpandedBundleIds((prev) => new Set([...prev, bundle.bundleId]));
 		setSelectedThreadIds(new Set(bundle.threadIds));
 		setEditingBundleId(bundle.bundleId);
 		setSelectionMode(true);
 	}
 
-	function handleToggleSelectBundle(bundle: BundleSummary) {
+	function handleToggleSelectBundle(bundle: BundleSummaryDto) {
 		const nextMerge = new Set(selectedMergeBundleIds);
 		const nextThreads = new Set(selectedThreadIds);
 		if (nextMerge.has(bundle.bundleId)) {
@@ -691,7 +685,7 @@ function ThreadListApp({ groups, labels, pendingStarThreadIds, removingThreadIds
 	 */
 	function renderItemRow(item: ThreadRowItem, inAwaitingReplyGroup: boolean): React.ReactElement {
 		if (item.type === 'bundle') {
-			const bundle = item as BundleSummary;
+			const bundle = item as BundleSummaryDto;
 			const isExpanded = expandedBundleIds.has(bundle.bundleId);
 			return (
 				<BundleRow
@@ -711,7 +705,7 @@ function ThreadListApp({ groups, labels, pendingStarThreadIds, removingThreadIds
 					onToggleSelectBundle={handleToggleSelectBundle}
 					onDebugGrouping={onDebugGrouping}
 				>
-					{isExpanded ? (bundle.memberThreads || []).map(function(thread) {
+					{isExpanded ? bundle.memberThreads.map(function(thread) {
 						const isEditingThisBundle = selectionMode && editingBundleId === bundle.bundleId;
 						return (
 							<ThreadRow
@@ -740,7 +734,7 @@ function ThreadListApp({ groups, labels, pendingStarThreadIds, removingThreadIds
 				</BundleRow>
 			);
 		}
-		const thread = item as ThreadSummary;
+		const thread = item as ThreadSummaryDto;
 		const isBundled = bundledThreadIds.has(thread.threadId);
 		return (
 			<ThreadRow
@@ -846,7 +840,7 @@ interface MountThreadListIslandDeps {
 
 export function mountThreadListIsland({ container, onAddSenderRule, onArchive, onDelete, onMarkSpam, onNoReplyNeeded, onOpenLaterPicker, onOpenLabelPicker, onOpenThread, onSetStarred, onCreateBundle, onEditBundle, onArchiveBundle, onOpenLaterPickerForBundle, onOpenLabelPickerForBundle, onUngroup, onDebugGrouping }: MountThreadListIslandDeps) {
 	const root = createRoot(container);
-	let latestGroups: readonly ThreadGroup[] = [];
+	let latestGroups: readonly ThreadListGroup[] = [];
 	/** Rows that left the latest groups and are still animating out, by animatingRowKey. */
 	let animatingRows: ReadonlyMap<string, AnimatingRow> = new Map();
 	let nextAnimationToken = 0;
@@ -893,16 +887,13 @@ export function mountThreadListIsland({ container, onAddSenderRule, onArchive, o
 
 	return {
 		/**
-		 * Replaces the list contents. Rows that were on screen and are absent from the new groups
-		 * play the removal animation before they are dropped; rows that come back just show.
+		 * Replaces the list contents. Rows that were on screen and whose threads are no longer
+		 * listed play the removal animation before they are dropped; rows that come back just
+		 * show, and rows pushed out of their group by others just go.
 		 */
-		/**
-		 * Replaces the list contents. Rows that were on screen and are absent from the new groups
-		 * play the removal animation before they are dropped; rows that come back just show.
-		 */
-		setGroups: function(newGroups: readonly ThreadGroup[], newPendingStarThreadIds: ReadonlySet<string>) {
+		setView: function({ groups: newGroups, listedThreadIds }: ThreadListView, newPendingStarThreadIds: ReadonlySet<string>) {
 			const displayedBefore = groupsWithAnimatingRows(latestGroups, animatingRows);
-			const stillGone = new Map(goneItems(displayedBefore, newGroups).map(function(row) {
+			const stillGone = new Map(goneItems(displayedBefore, newGroups, listedThreadIds).map(function(row) {
 				return [animatingRowKey(row), row];
 			}));
 			// Rows already animating keep their animation; rows that came back stop animating.

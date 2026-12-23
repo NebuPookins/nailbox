@@ -1,0 +1,178 @@
+/**
+ * The user's list actions as changes to the mailbox's facts, so the list can
+ * show their outcome before the server answers. Each mirrors what the server
+ * does for the action, and must be changed along with it.
+ *
+ * Applying an action twice gives the same result as once, as an action stays
+ * applied until a mailbox that surely reflects it arrives, and an earlier one
+ * may reflect it already.
+ */
+import type {FollowUp} from './follow_up.js';
+import {isInInbox} from './labels.js';
+import type {Mailbox, MailboxBundle, MailboxThread, SetHideUntil} from './mailbox.js';
+
+/** A thread as it was when an action was made, so that Undo can put it back. */
+export interface CapturedThread {
+	readonly thread: MailboxThread;
+	readonly hideUntil?: SetHideUntil;
+}
+
+/** Where a thread goes when it leaves the inbox. */
+export type InboxExit =
+	| {readonly kind: 'archive'}
+	| {readonly kind: 'trash'}
+	| {readonly kind: 'spam'}
+	| {readonly kind: 'label'; readonly labelId: string};
+
+export type MailboxAction =
+	| {readonly type: 'leave-inbox'; readonly threadIds: readonly string[]; readonly to: InboxExit}
+	/** Undoes leave-inbox. removedLabelIds are the labels the server takes off again. */
+	| {readonly type: 'restore'; readonly threads: readonly CapturedThread[]; readonly removedLabelIds: readonly string[]}
+	| {readonly type: 'hide'; readonly threadIds: readonly string[]; readonly hideUntil: SetHideUntil}
+	| {readonly type: 'set-starred'; readonly threadId: string; readonly starred: boolean}
+	/** "No reply needed", "Not a real reply" and their Undos. */
+	| {readonly type: 'set-follow-up'; readonly captured: CapturedThread; readonly followUp: FollowUp}
+	| {readonly type: 'create-bundle'; readonly bundle: MailboxBundle}
+	| {readonly type: 'update-bundle'; readonly bundleId: string; readonly threadIds: readonly string[]; readonly mergeBundleIds: readonly string[]}
+	| {readonly type: 'delete-bundle'; readonly bundleId: string};
+
+/** The threads among threadIds that the mailbox holds, as they are now. */
+export function captureThreads(mailbox: Mailbox, threadIds: readonly string[]): CapturedThread[] {
+	const wanted = new Set(threadIds);
+	return mailbox.threads.filter((thread) => wanted.has(thread.threadId)).map((thread) => (
+		Object.hasOwn(mailbox.hideUntils, thread.threadId)
+			? {thread, hideUntil: mailbox.hideUntils[thread.threadId]}
+			: {thread}
+	));
+}
+
+/** The ids of every member of the bundle; none if there is no such bundle. */
+export function bundleThreadIds(mailbox: Mailbox, bundleId: string): readonly string[] {
+	return mailbox.bundles.find((bundle) => bundle.bundleId === bundleId)?.threadIds ?? [];
+}
+
+/**
+ * The bundle members that Archive all and Label all act on. As on the server,
+ * a member the mailbox doesn't hold counts as being in the inbox.
+ */
+export function inboxBundleThreadIds(mailbox: Mailbox, bundleId: string): readonly string[] {
+	const outside = new Set(mailbox.threads.filter((thread) => !isInInbox(thread)).map((thread) => thread.threadId));
+	return bundleThreadIds(mailbox, bundleId).filter((threadId) => !outside.has(threadId));
+}
+
+function withLabels(labelIds: readonly string[], {added = [], removed = []}: {added?: readonly string[]; removed?: readonly string[]}): string[] {
+	const kept = labelIds.filter((labelId) => !removed.includes(labelId));
+	return [...kept, ...added.filter((labelId) => !kept.includes(labelId))];
+}
+
+function changeThreads(mailbox: Mailbox, threadIds: readonly string[], change: (thread: MailboxThread) => MailboxThread): Mailbox {
+	const changed = new Set(threadIds);
+	return {...mailbox, threads: mailbox.threads.map((thread) => (changed.has(thread.threadId) ? change(thread) : thread))};
+}
+
+/** Like removeThreadFromBundle on the server: a bundle left with fewer than 2 members is dissolved. */
+function unbundle(bundles: readonly MailboxBundle[], threadIds: readonly string[]): MailboxBundle[] {
+	const leaving = new Set(threadIds);
+	return bundles.flatMap((bundle) => {
+		const remaining = bundle.threadIds.filter((threadId) => !leaving.has(threadId));
+		if (remaining.length === bundle.threadIds.length) {
+			return [bundle];
+		}
+		return remaining.length < 2 ? [] : [{...bundle, threadIds: remaining}];
+	});
+}
+
+function labelChangeFor(to: InboxExit): {added?: readonly string[]; removed: readonly string[]} {
+	switch (to.kind) {
+		case 'archive':
+			return {removed: ['INBOX']};
+		case 'trash':
+			return {added: ['TRASH'], removed: ['INBOX']};
+		case 'spam':
+			return {added: ['SPAM'], removed: ['INBOX']};
+		case 'label':
+			return {added: [to.labelId], removed: ['INBOX', 'UNREAD']};
+	}
+}
+
+/**
+ * The thread stays in the mailbox: one awaiting a reply is still listed once
+ * the reminder raises it. Trashing it ends that (see followUpFactsOf).
+ */
+function leaveInbox(mailbox: Mailbox, threadIds: readonly string[], to: InboxExit): Mailbox {
+	const changed = changeThreads(mailbox, threadIds, (thread) => ({
+		...thread,
+		labelIds: withLabels(thread.labelIds, labelChangeFor(to)),
+		followUp: to.kind === 'trash' ? {kind: 'untracked'} : thread.followUp,
+	}));
+	return {...changed, bundles: unbundle(mailbox.bundles, threadIds)};
+}
+
+/** The server doesn't put a restored thread back in its bundle. */
+function restore(mailbox: Mailbox, captured: CapturedThread, removedLabelIds: readonly string[]): Mailbox {
+	const {thread, hideUntil} = captured;
+	const present = mailbox.threads.find(({threadId}) => threadId === thread.threadId);
+	// The captured copy, unless the mailbox has since learnt of a newer message.
+	const base = present !== undefined && present.lastUpdated > thread.lastUpdated ? present : thread;
+	const restored = {...base, labelIds: withLabels(base.labelIds, {added: ['INBOX'], removed: removedLabelIds})};
+	return {
+		...mailbox,
+		threads: present === undefined
+			? [...mailbox.threads, restored]
+			: mailbox.threads.map((other) => (other === present ? restored : other)),
+		hideUntils: hideUntil === undefined ? mailbox.hideUntils : {...mailbox.hideUntils, [thread.threadId]: hideUntil},
+	};
+}
+
+function setFollowUp(mailbox: Mailbox, {thread, hideUntil}: CapturedThread, followUp: FollowUp): Mailbox {
+	if (mailbox.threads.some(({threadId}) => threadId === thread.threadId)) {
+		return changeThreads(mailbox, [thread.threadId], (present) => ({...present, followUp}));
+	}
+	// The server drops a thread outside the inbox once nothing is awaited, and
+	// fetches it again on Undo. One that was in the inbox left it since, so stays gone.
+	if (isInInbox(thread)) {
+		return mailbox;
+	}
+	return {
+		...mailbox,
+		threads: [...mailbox.threads, {...thread, followUp}],
+		hideUntils: hideUntil === undefined ? mailbox.hideUntils : {...mailbox.hideUntils, [thread.threadId]: hideUntil},
+	};
+}
+
+export function applyAction(mailbox: Mailbox, action: MailboxAction): Mailbox {
+	switch (action.type) {
+		case 'leave-inbox':
+			return leaveInbox(mailbox, action.threadIds, action.to);
+		case 'restore':
+			return action.threads.reduce((result, captured) => restore(result, captured, action.removedLabelIds), mailbox);
+		case 'hide':
+			return {
+				...mailbox,
+				hideUntils: {...mailbox.hideUntils, ...Object.fromEntries(action.threadIds.map((threadId) => [threadId, action.hideUntil]))},
+			};
+		case 'set-starred':
+			return changeThreads(mailbox, [action.threadId], (thread) => ({
+				...thread,
+				labelIds: withLabels(thread.labelIds, action.starred ? {added: ['STARRED']} : {removed: ['STARRED']}),
+			}));
+		case 'set-follow-up':
+			return setFollowUp(mailbox, action.captured, action.followUp);
+		case 'create-bundle':
+			return mailbox.bundles.some((bundle) => bundle.bundleId === action.bundle.bundleId)
+				? mailbox
+				: {...mailbox, bundles: [...mailbox.bundles, action.bundle]};
+		case 'update-bundle':
+			if (!mailbox.bundles.some((bundle) => bundle.bundleId === action.bundleId)) {
+				return mailbox;
+			}
+			return {
+				...mailbox,
+				bundles: mailbox.bundles
+					.map((bundle) => (bundle.bundleId === action.bundleId ? {...bundle, threadIds: action.threadIds} : bundle))
+					.filter((bundle) => !action.mergeBundleIds.includes(bundle.bundleId)),
+			};
+		case 'delete-bundle':
+			return {...mailbox, bundles: mailbox.bundles.filter((bundle) => bundle.bundleId !== action.bundleId)};
+	}
+}

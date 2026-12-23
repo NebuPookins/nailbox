@@ -12,7 +12,9 @@ import { mountThreadViewerIsland } from './thread_viewer_island.js';
 import type { ThreadViewerAdapter } from './thread_viewer_island.js';
 import type { RenderMode, SenderRenderModes, TrustedImageSenders } from '../server/types/config.js';
 import type { Notify } from './island_manager.js';
-import type { NoReplyNeededPayload, SetStarredPayload, ThreadGroup, ThreadOpenPayload, ThreadRowItem } from './thread_grouping.js';
+import type { NoReplyNeededPayload, SetStarredPayload, ThreadOpenPayload } from './thread_grouping.js';
+import type { ThreadRowItem } from '../shared/types/thread.js';
+import type { ThreadListView } from '../shared/mailbox.js';
 import type { GroupingRulesConfig } from '../shared/types/grouping_rules.js';
 import type { GroupingRulesDebugIsland } from './grouping_rules_debug_island.js';
 
@@ -127,7 +129,7 @@ interface FrontendApi {
 		onSetStarred: (payload: SetStarredPayload) => void;
 		onUngroup: (bundleId: string) => void;
 	}): {
-		setGroups(groups: readonly ThreadGroup[], pendingStarThreadIds: ReadonlySet<string>): void;
+		setView(view: ThreadListView, pendingStarThreadIds: ReadonlySet<string>): void;
 		setLabels(labels: Array<{ id: string; name: string }>): void;
 	};
 	mountThreadViewerIsland(opts: {

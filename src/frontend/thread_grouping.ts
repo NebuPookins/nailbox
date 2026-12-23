@@ -1,57 +1,11 @@
-import type { ConditionType, SortType } from '../shared/types/grouping_rules.js';
-import type { PersonDto } from '../shared/types/thread.js';
+import type { ConditionType } from '../shared/types/grouping_rules.js';
+import type { PersonDto, ThreadGroupDto } from '../shared/types/thread.js';
 
-type Visibility = 'updated' | 'visible' | 'when-i-have-time' | 'stale' | 'hidden';
 export const CONDITION_TYPE_CONTAINS_LABELS: Record<ConditionType, string> = {
 	sender_name: 'Sender name contains',
 	sender_email: 'Sender email contains',
 	subject: 'Subject contains',
 };
-
-interface Person {
-	name: string;
-	email: string;
-}
-
-export interface ThreadSummary {
-	type?: 'thread';
-	threadId: string;
-	senders: Person[];
-	receivers: Person[];
-	lastUpdated: number;
-	subject: string;
-	snippet: string | null;
-	messageIds: string[];
-	labelIds: string[];
-	visibility: Visibility;
-	totalTimeToReadSeconds: number;
-	recentMessageReadTimeSeconds: number;
-	/** Raised by the follow-up reminder: nobody replied to my latest message in time. */
-	awaitingReply: boolean;
-	/** Whether any message has Gmail's star. */
-	starred: boolean;
-}
-
-export interface BundleSummary {
-	type: 'bundle';
-	bundleId: string;
-	threadIds: string[];
-	senders: Person[];
-	lastUpdated: number;
-	subject?: string;
-	snippet?: string | null;
-	visibility: Visibility;
-	threadCount: number;
-	memberThreads?: ThreadSummary[];
-	totalTimeToReadSeconds: number;
-	recentMessageReadTimeSeconds: number;
-	/** Whether any member is awaiting a reply. */
-	awaitingReply: boolean;
-	/** Whether any member is starred; the bundle itself can't be starred. */
-	starred: boolean;
-}
-
-export type ThreadRowItem = ThreadSummary | BundleSummary;
 
 /** What the thread list hands to the thread viewer when a row is opened. */
 export interface ThreadOpenPayload {
@@ -67,8 +21,6 @@ export interface ThreadOpenPayload {
 /** Which raised thread "No reply needed" was pressed on. */
 export interface NoReplyNeededPayload {
 	threadId: string;
-	/** A thread outside the inbox leaves the list; one in it stays in its usual group. */
-	inInbox: boolean;
 }
 
 /** Which thread's star was clicked, and whether it should now be starred. */
@@ -77,8 +29,5 @@ export interface SetStarredPayload {
 	starred: boolean;
 }
 
-export interface ThreadGroup {
-	label: string;
-	items: ThreadRowItem[];
-	sortType?: SortType;
-}
+/** The parts of a ThreadGroupDto that the thread list shows. */
+export type ThreadListGroup = Pick<ThreadGroupDto, 'label' | 'items'>;

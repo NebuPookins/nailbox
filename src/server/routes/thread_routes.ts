@@ -4,7 +4,7 @@ import type {Application, Request, Response} from 'express';
 
 import {DEFAULT_FOLLOW_UP_BUSINESS_DAYS} from '../../shared/follow_up.js';
 import {getEmailGroupingRules} from '../domain/grouping_rules.js';
-import {mailboxView, mailboxWindow, type Mailbox} from '../../shared/mailbox.js';
+import {mailboxWindow, type Mailbox} from '../../shared/mailbox.js';
 import {removeThreadFromBundle} from '../../../models/bundle.js';
 import {
 	normalizeGroupingRulesConfig,
@@ -16,8 +16,6 @@ import {summarizeWithAnthropic, SummaryProviderError} from '../services/anthropi
 import type {ThreadMessageDto} from '../types/thread.js';
 import type {PersonDto} from '../../shared/types/thread.js';
 
-/** How many rows each group on the main page shows. */
-const MAX_ITEMS_PER_GROUP = 10;
 /**
  * How many items of each group GET /api/mailbox sends: far more than are shown,
  * so the client can fill in rows as the user clears them.
@@ -171,16 +169,6 @@ export default function registerThreadRoutes(app: Application, dependencies: any
 			res.status(200).type('application/json').send(window);
 		} catch (error) {
 			logger.error(`Failed to build the mailbox for GET /api/mailbox: ${util.inspect(error)}`);
-			res.sendStatus(500);
-		}
-	});
-
-	app.get('/api/threads/grouped', async function(req: Request, res: Response) {
-		try {
-			const mailbox = await readMailbox();
-			res.status(200).type('application/json').send(mailboxView(mailbox, Date.now(), MAX_ITEMS_PER_GROUP));
-		} catch (error) {
-			logger.error(`Failed to group threads for GET /api/threads/grouped: ${util.inspect(error)}`);
 			res.sendStatus(500);
 		}
 	});

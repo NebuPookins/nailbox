@@ -1,6 +1,6 @@
 import { groupLabelsFor } from '../shared/types/grouping_rules.js';
 import { CONDITION_TYPE_CONTAINS_LABELS } from './thread_grouping.js';
-import type { ThreadRowItem, ThreadSummary } from './thread_grouping.js';
+import type { ThreadRowItem, ThreadSummaryDto } from '../shared/types/thread.js';
 import type { ConditionType, GroupingCondition, GroupingRule, GroupingRulesConfig } from '../shared/types/grouping_rules.js';
 
 export interface ConditionMatchDetail {
@@ -46,7 +46,7 @@ function describeCondition(condition: GroupingCondition): string {
 	return `${CONDITION_TYPE_CONTAINS_LABELS[condition.type]} "${condition.value}"`;
 }
 
-function evaluateConditionAgainstThread(thread: ThreadSummary, condition: GroupingCondition): ConditionTrace {
+function evaluateConditionAgainstThread(thread: ThreadSummaryDto, condition: GroupingCondition): ConditionTrace {
 	const description = describeCondition(condition);
 	switch (condition.type) {
 		case 'sender_name': {
@@ -107,7 +107,7 @@ function evaluateConditionAgainstThread(thread: ThreadSummary, condition: Groupi
 	}
 }
 
-function evaluateThread(thread: ThreadSummary, rule: GroupingRule): {matched: boolean; conditions: ConditionTrace[]} {
+function evaluateThread(thread: ThreadSummaryDto, rule: GroupingRule): {matched: boolean; conditions: ConditionTrace[]} {
 	if (!Array.isArray(rule.conditions) || rule.conditions.length === 0) {
 		return {matched: false, conditions: []};
 	}
@@ -122,10 +122,10 @@ function evaluateRule(item: ThreadRowItem, rule: GroupingRule): {
 	threadEvaluations?: ThreadEvaluation[];
 } {
 	if (item.type !== 'bundle') {
-		const {matched, conditions} = evaluateThread(item as ThreadSummary, rule);
+		const {matched, conditions} = evaluateThread(item, rule);
 		return {matched, conditions};
 	}
-	const memberThreads = item.memberThreads || [];
+	const memberThreads = item.memberThreads;
 	const threadEvaluations: ThreadEvaluation[] = memberThreads.map((thread) => {
 		const {matched, conditions} = evaluateThread(thread, rule);
 		return {

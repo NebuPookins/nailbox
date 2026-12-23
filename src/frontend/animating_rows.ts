@@ -1,4 +1,5 @@
-import type { ThreadGroup, ThreadRowItem } from './thread_grouping.js';
+import type { ThreadRowItem } from '../shared/types/thread.js';
+import type { ThreadListGroup } from './thread_grouping.js';
 
 /** A row that left the latest groups and is still playing its removal animation. */
 export interface AnimatingRow {
@@ -29,12 +30,17 @@ function threadIdsOf(items: readonly ThreadRowItem[]): Set<string> {
 }
 
 /**
- * A thread is gone when no row in the groups holds it. A bundle is gone only when neither its id
+ * A thread is gone when no row in the groups holds it and it is no longer listed: a row merely
+ * pushed out of its group by others is still listed. A bundle is gone only when neither its id
  * nor any of its member threads is present, so a bundle that shrinks or dissolves is not "removed".
  */
-export function goneItems(previous: readonly ThreadGroup[], latest: readonly ThreadGroup[]): Omit<AnimatingRow, 'token'>[] {
+export function goneItems(
+	previous: readonly ThreadListGroup[],
+	latest: readonly ThreadListGroup[],
+	listedThreadIds: ReadonlySet<string>,
+): Omit<AnimatingRow, 'token'>[] {
 	const latestItems = latest.flatMap(function(group) { return group.items; });
-	const latestThreadIds = threadIdsOf(latestItems);
+	const latestThreadIds = new Set([...threadIdsOf(latestItems), ...listedThreadIds]);
 	const latestBundleIds = new Set(latestItems.flatMap(function(item) {
 		return item.type === 'bundle' ? [item.bundleId] : [];
 	}));
@@ -58,13 +64,13 @@ export function goneItems(previous: readonly ThreadGroup[], latest: readonly Thr
  * present in the latest groups are not duplicated.
  */
 export function groupsWithAnimatingRows(
-	latest: readonly ThreadGroup[],
+	latest: readonly ThreadListGroup[],
 	animatingRows: ReadonlyMap<string, AnimatingRow>,
-): ThreadGroup[] {
+): ThreadListGroup[] {
 	const presentKeys = new Set(latest.flatMap(function(group) { return group.items.map(itemKey); }));
 	return [...animatingRows.values()]
 		.filter(function(row) { return !presentKeys.has(itemKey(row.item)); })
-		.reduce<ThreadGroup[]>(function(groups, row) {
+		.reduce<ThreadListGroup[]>(function(groups, row) {
 			const hasGroup = groups.some(function(group) { return group.label === row.groupLabel; });
 			const withGroup = hasGroup ? groups : [...groups, { label: row.groupLabel, items: [] }];
 			return withGroup.map(function(group) {

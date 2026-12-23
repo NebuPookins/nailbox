@@ -186,8 +186,11 @@ export function isAwaitingReply(threadId: string, facts: FollowUpFacts | null, s
  */
 export type FollowUp =
 	| {readonly kind: 'untracked'}
-	/** A reply ended the wait. Marked "Not a real reply", it would be 'waiting' again. */
-	| {readonly kind: 'replied'; readonly raiseAt: number}
+	/**
+	 * A reply ended the wait. Marked "Not a real reply", it would be 'waiting'
+	 * again; hiddenUntilRaisedIfNotReal is what hiddenUntilRaised would then be.
+	 */
+	| {readonly kind: 'replied'; readonly raiseAt: number; readonly hiddenUntilRaisedIfNotReal: boolean}
 	/**
 	 * Waiting on a reply; raised from raiseAt on. hiddenUntilRaised: the newest
 	 * message was marked "Not a real reply", so the thread stays out of the list
@@ -206,12 +209,23 @@ export function followUpOf({threadId, facts, state, businessDays}: {
 		return {kind: 'untracked'};
 	}
 	const raiseAt = addBusinessDays(sent.sentAt, businessDays);
-	if (!isAwaitingReply(threadId, facts, state)) {
-		return {kind: 'replied', raiseAt};
-	}
-	const newestMessage = facts.laterMessages.at(-1);
+	const newestMessageId = facts.laterMessages.at(-1)?.messageId;
 	const ignored = state.notRealReplies[threadId] ?? [];
-	return {kind: 'waiting', raiseAt, hiddenUntilRaised: newestMessage !== undefined && ignored.includes(newestMessage.messageId)};
+	const newestIsIgnored = newestMessageId !== undefined && ignored.includes(newestMessageId);
+	const replyIds = replyMessageIds(threadId, facts, state);
+	// Any reply ends the wait, as the thread is watched (see isAwaitingReply).
+	if (replyIds.length > 0) {
+		const hiddenUntilRaisedIfNotReal = newestIsIgnored || (newestMessageId !== undefined && replyIds.includes(newestMessageId));
+		return {kind: 'replied', raiseAt, hiddenUntilRaisedIfNotReal};
+	}
+	return {kind: 'waiting', raiseAt, hiddenUntilRaised: newestIsIgnored};
+}
+
+/** The follow-up once the replies are marked "Not a real reply"; unchanged if there is no reply. */
+export function asNotARealReply(followUp: FollowUp): FollowUp {
+	return followUp.kind === 'replied'
+		? {kind: 'waiting', raiseAt: followUp.raiseAt, hiddenUntilRaised: followUp.hiddenUntilRaisedIfNotReal}
+		: followUp;
 }
 
 export type FollowUpStatus =

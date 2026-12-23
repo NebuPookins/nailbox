@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { BundleData } from '../models/bundle.js';
 import registerBundleRoutes from '../src/server/routes/bundle_routes.js';
 
 function createFakeApp() {
@@ -116,4 +117,78 @@ test('Archive all only archives the bundle members in the inbox', async () => {
 	assert.equal(res.statusCode, 200);
 	assert.deepEqual(modifiedPaths.sort(), ['/threads/one/modify', '/threads/three/modify']);
 	assert.deepEqual(deletedThreadIds.sort(), ['one', 'three']);
+});
+
+/** The routes over real bundle data that is never written to disk. */
+function bundleApp() {
+	const app = createFakeApp();
+	const bundles = new BundleData({});
+	bundles.save = async () => {};
+	registerBundleRoutes(app, {bundles, logger: {error() {}, info() {}}});
+	return {
+		bundles,
+		async create(body) {
+			const res = createFakeResponse();
+			await findHandler(app, 'POST', '/api/bundles')({body}, res);
+			return res;
+		},
+	};
+}
+
+const BUNDLE_ID = 'bnd_0123456789abcdef';
+
+test('create bundle uses the bundleId it is given', async () => {
+	const app = bundleApp();
+
+	const res = await app.create({bundleId: BUNDLE_ID, threadIds: ['one', 'two']});
+
+	assert.equal(res.statusCode, 201);
+	assert.deepEqual(res.body, {bundleId: BUNDLE_ID});
+	assert.deepEqual(app.bundles.getBundle(BUNDLE_ID).threadIds, ['one', 'two']);
+});
+
+test('create bundle generates a bundleId when not given one', async () => {
+	const app = bundleApp();
+
+	const res = await app.create({threadIds: ['one', 'two']});
+
+	assert.equal(res.statusCode, 201);
+	assert.match(res.body.bundleId, /^bnd_[0-9a-f]{16}$/);
+	assert.ok(app.bundles.getBundle(res.body.bundleId));
+});
+
+test('repeating a create bundle request succeeds without creating a second bundle', async () => {
+	const app = bundleApp();
+	await app.create({bundleId: BUNDLE_ID, threadIds: ['one', 'two']});
+
+	const res = await app.create({bundleId: BUNDLE_ID, threadIds: ['two', 'one']});
+
+	assert.equal(res.statusCode, 200);
+	assert.deepEqual(res.body, {bundleId: BUNDLE_ID});
+	assert.equal(app.bundles.listBundles().length, 1);
+});
+
+test('create bundle refuses an id already used for other threads', async () => {
+	for (const threadIds of [['one', 'three'], ['one', 'two', 'three'], ['three', 'four']]) {
+		const app = bundleApp();
+		await app.create({bundleId: BUNDLE_ID, threadIds: ['one', 'two']});
+
+		const res = await app.create({bundleId: BUNDLE_ID, threadIds});
+
+		assert.equal(res.statusCode, 409);
+		assert.deepEqual(app.bundles.getBundle(BUNDLE_ID).threadIds, ['one', 'two']);
+		assert.equal(app.bundles.listBundles().length, 1);
+	}
+});
+
+test('create bundle rejects a malformed bundleId', async () => {
+	const malformed = ['', 'bnd_', 'bnd_0123456789abcde', 'bnd_0123456789abcdef0', 'bnd_0123456789ABCDEF', 'xbnd_0123456789abcdef', '__proto__', 7, null, [BUNDLE_ID]];
+	for (const bundleId of malformed) {
+		const app = bundleApp();
+
+		const res = await app.create({bundleId, threadIds: ['one', 'two']});
+
+		assert.equal(res.statusCode, 400, JSON.stringify(bundleId));
+		assert.deepEqual(app.bundles.listBundles(), []);
+	}
 });
