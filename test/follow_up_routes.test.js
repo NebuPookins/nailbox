@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { Message } from '../models/message.js';
-import { emptyFollowUpState, followUpFactsOf, ignoreReplies, markNoReplyNeeded, clearNoReplyNeeded, unignoreReplies } from '../src/server/domain/follow_up.js';
+import { emptyFollowUpState, followUpFactsOf, ignoreReplies, markNoReplyNeeded, clearNoReplyNeeded, unignoreReplies } from '../src/shared/follow_up.js';
 import registerFollowUpRoutes from '../src/server/routes/follow_up_routes.js';
 import registerThreadActionRoutes from '../src/server/routes/thread_action_routes.js';
 

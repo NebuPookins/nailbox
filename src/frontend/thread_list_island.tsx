@@ -21,7 +21,7 @@ import {
 	type SetStarredPayload,
 	type ThreadSummary,
 } from './thread_grouping.js';
-import { AWAITING_REPLY_GROUP } from '../server/types/grouping_rules.js';
+import { AWAITING_REPLY_GROUP } from '../shared/types/grouping_rules.js';
 
 interface Person {
 	name: string;

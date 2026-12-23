@@ -1,4 +1,4 @@
-import type { ConditionType, GroupingRule, GroupingRulesConfig } from './thread_grouping.js';
+import type { ConditionType, GroupingRule, GroupingRulesConfig } from '../shared/types/grouping_rules.js';
 
 /**
  * Resolves the pattern to display for `conditionType`: the value the user

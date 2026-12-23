@@ -8,7 +8,8 @@ import {createKeyedSerializer} from '../../../helpers/keyed_serializer.js';
 import {mapWithConcurrency} from '../../../helpers/map_with_concurrency.js';
 import {summaryFieldsOf} from '../domain/thread_summary.js';
 import {isThreadId, validatePersistedThread} from '../validation/contracts.js';
-import type {EvictThreadOutcome, PersistedThread, ThreadModelLike, ThreadRepository, ThreadSummaryFields} from '../types/thread.js';
+import type {EvictThreadOutcome, PersistedThread, ThreadModelLike, ThreadRepository} from '../types/thread.js';
+import type {ThreadSummaryFields} from '../../shared/types/thread.js';
 
 const logger = createLogger({filename: 'src/server/repositories/thread_repository.ts', level: 'info'});
 const THREADS_DIRECTORY = 'data/threads';

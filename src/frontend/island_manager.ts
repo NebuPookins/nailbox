@@ -1,6 +1,7 @@
 import type { Messenger, MsgHandle } from './messenger_shim.js';
 import { filterSelectableLabels } from './thread_action_controller.js';
-import type { GroupingRulesConfig, NoReplyNeededPayload, SetStarredPayload, ThreadGroup, ThreadOpenPayload, ThreadRowItem } from './thread_grouping.js';
+import type { NoReplyNeededPayload, SetStarredPayload, ThreadGroup, ThreadOpenPayload, ThreadRowItem } from './thread_grouping.js';
+import type { GroupingRulesConfig } from '../shared/types/grouping_rules.js';
 import type { HideUntilValue } from './api.js';
 import type { GroupingRulesDebugIsland } from './grouping_rules_debug_island.js';
 import type { SenderRuleIsland } from './sender_rule_island.js';

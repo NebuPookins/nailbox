@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { type ConditionType, type SortType, type GroupingRulesConfig } from './thread_grouping.js';
+import type { ConditionType, SortType, GroupingRulesConfig } from '../shared/types/grouping_rules.js';
 import { type Result } from './api.js';
 
 interface Condition {

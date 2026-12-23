@@ -2,8 +2,9 @@ import assert from 'assert';
 
 import {decode} from 'html-entities';
 
-import {followUpFactsOf} from './follow_up.js';
-import type {ThreadModelLike, ThreadSummaryFields} from '../types/thread.js';
+import {followUpFactsOf} from '../../shared/follow_up.js';
+import type {ThreadModelLike} from '../types/thread.js';
+import type {ThreadSummaryFields} from '../../shared/types/thread.js';
 
 type ThreadMessage = ReturnType<ThreadModelLike['messages']>[number];
 

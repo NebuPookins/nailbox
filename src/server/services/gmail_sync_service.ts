@@ -1,9 +1,9 @@
 import {uniqBy} from '../../../helpers/arrays.js';
 import {mapWithConcurrency} from '../../../helpers/map_with_concurrency.js';
 import {removeThreadFromBundle} from '../../../models/bundle.js';
-import {hasMyMessageLabels} from '../domain/follow_up.js';
+import {hasMyMessageLabels} from '../../shared/follow_up.js';
 import type {FollowUpRepository} from '../repositories/follow_up_repository.js';
-import {isInInbox} from '../validation/contracts.js';
+import {isInInbox} from '../../shared/labels.js';
 import type {ThreadRepository} from '../types/thread.js';
 
 // Bounds simultaneous Gmail thread fetches so a large cache doesn't trip the

@@ -1,5 +1,5 @@
 import type { GoogleOAuthConfig } from './auth.js';
-import type { GroupingRulesConfig } from './grouping_rules.js';
+import type { GroupingRulesConfig } from '../../shared/types/grouping_rules.js';
 
 export const RENDER_MODES = ['original', 'reader', 'plain'] as const;
 export const ANTHROPIC_MODELS = ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5', 'claude-fable-5-1'] as const;

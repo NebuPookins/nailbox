@@ -3,7 +3,8 @@ import util from 'util';
 import type {Application, Request, Response} from 'express';
 
 import {settleThreadAfterLeavingInbox} from '../services/inbox_removal.js';
-import {isInInbox, normalizeGmailMoveThreadDto, normalizeHideUntilDto} from '../validation/contracts.js';
+import {isInInbox} from '../../shared/labels.js';
+import {normalizeGmailMoveThreadDto, normalizeHideUntilDto} from '../validation/contracts.js';
 
 function validateBundleThreadIds(value: unknown): {threadIds?: string[]; humanErrorMessage?: string} {
 	if (!value || !Array.isArray((value as {threadIds?: unknown}).threadIds)) {

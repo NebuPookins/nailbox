@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { getEmailGroupingRules, groupThreads, threadMatchesRule } from '../src/server/domain/grouping_rules.js';
+import { getEmailGroupingRules } from '../src/server/domain/grouping_rules.js';
+import { groupThreads, threadMatchesRule } from '../src/shared/grouping_rules.js';
 
 test('getEmailGroupingRules returns empty rules when config is missing them', () => {
 	assert.deepEqual(getEmailGroupingRules({}), {rules: []});

@@ -1,13 +1,7 @@
-import { groupLabelsFor } from '../server/types/grouping_rules.js';
+import { groupLabelsFor } from '../shared/types/grouping_rules.js';
 import { CONDITION_TYPE_CONTAINS_LABELS } from './thread_grouping.js';
-import type {
-	ConditionType,
-	GroupingCondition,
-	GroupingRule,
-	GroupingRulesConfig,
-	ThreadRowItem,
-	ThreadSummary,
-} from './thread_grouping.js';
+import type { ThreadRowItem, ThreadSummary } from './thread_grouping.js';
+import type { ConditionType, GroupingCondition, GroupingRule, GroupingRulesConfig } from '../shared/types/grouping_rules.js';
 
 export interface ConditionMatchDetail {
 	field: string;
@@ -100,14 +94,16 @@ function evaluateConditionAgainstThread(thread: ThreadSummary, condition: Groupi
 					: `${description}: subject did not contain "${condition.value}".`;
 			return {type: condition.type, value: condition.value, matched, reason, details: [detail]};
 		}
-		default:
+		default: {
+			const unrecognised: {type: GroupingCondition['type']; value: string} = condition;
 			return {
-				type: condition.type,
-				value: condition.value,
+				type: unrecognised.type,
+				value: unrecognised.value,
 				matched: false,
-				reason: `Unknown condition type "${(condition as {type: string}).type}".`,
+				reason: `Unknown condition type "${unrecognised.type}".`,
 				details: [],
 			};
+		}
 	}
 }
 

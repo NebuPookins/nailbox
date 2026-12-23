@@ -1,15 +1,14 @@
-import type {GroupingCondition, GroupingRule, GroupingRulesConfig} from '../types/grouping_rules.js';
+import type {GroupingCondition, GroupingRule, GroupingRulesConfig} from '../../shared/types/grouping_rules.js';
 import {ANTHROPIC_MODELS, MAX_FOLLOW_UP_BUSINESS_DAYS, RENDER_MODES, senderKeyFor, type AnthropicConfig, type AppConfig, type FollowUpReminderConfig, type GoogleOAuthSetupDto, type ProfileSetupDto, type RenderMode, type SenderRenderModeDto, type SenderRenderModes, type TrustedImageSenderDto, type TrustedImageSenders} from '../types/config.js';
 import type {GoogleOAuthConfig, GmailMoveThreadDto, GmailMoveThreadResponseDto, GmailSendMessageDto, Rfc2822RequestDto} from '../types/auth.js';
-import {emptyFollowUpState, type FollowUpState} from '../domain/follow_up.js';
+import {emptyFollowUpState, type FollowUpState} from '../../shared/follow_up.js';
 import type {
 	PersistedMessage,
 	PersistedThread,
-	PersonDto,
 	HideUntilDto,
-	ThreadSummaryDto,
 	ThreadMessageDto,
 } from '../types/thread.js';
+import type {PersonDto, ThreadSummaryDto} from '../../shared/types/thread.js';
 
 /**
  * Whether value has the shape of a Gmail thread ID, which is also the file
@@ -17,15 +16,6 @@ import type {
  */
 export function isThreadId(value: string): boolean {
 	return /^[0-9a-z]+$/.test(value);
-}
-
-/**
- * Whether a Gmail message (from a thread payload or a history record) carries
- * the INBOX label. A thread belongs in the local cache while any of its
- * messages does.
- */
-export function isInInbox(message: {labelIds?: unknown}): boolean {
-	return Array.isArray(message.labelIds) && message.labelIds.includes('INBOX');
 }
 
 /** Whether Gmail's star is on the message, or on any message of the thread (whose labels are its messages' union). */

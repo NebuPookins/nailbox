@@ -3,7 +3,7 @@ import util from 'util';
 import type {Application, Request, Response} from 'express';
 
 import {getGoogleAuthStatus, getGoogleOAuthConfig, isGoogleOAuthConfigured} from '../../../services/google_oauth.mjs';
-import {DEFAULT_FOLLOW_UP_BUSINESS_DAYS} from '../domain/follow_up.js';
+import {DEFAULT_FOLLOW_UP_BUSINESS_DAYS} from '../../shared/follow_up.js';
 import {normalizeGoogleOAuthSetupDto, normalizeProfileSetupDto} from '../validation/contracts.js';
 import frontendAssetService from '../services/frontend_asset_service.js';
 import type {AppConfig} from '../types/config.js';

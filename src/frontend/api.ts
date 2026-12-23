@@ -1,4 +1,5 @@
-import type { GroupingRulesConfig, ThreadGroup } from './thread_grouping.js';
+import type { ThreadGroup } from './thread_grouping.js';
+import type { GroupingRulesConfig } from '../shared/types/grouping_rules.js';
 import { z } from 'zod';
 import { RENDER_MODES, type RenderMode } from '../server/types/config.js';
 

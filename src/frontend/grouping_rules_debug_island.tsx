@@ -1,6 +1,7 @@
 import React from 'react';
 import {createRoot, type Root} from 'react-dom/client';
-import type {GroupingRulesConfig, ThreadRowItem, ThreadSummary, BundleSummary} from './thread_grouping.js';
+import type { ThreadRowItem, ThreadSummary, BundleSummary } from './thread_grouping.js';
+import type { GroupingRulesConfig } from '../shared/types/grouping_rules.js';
 import {traceGrouping, type ConditionTrace, type RuleTrace, type ThreadEvaluation, type GroupingTrace} from './grouping_rules_debug.js';
 
 interface DebugAppProps {

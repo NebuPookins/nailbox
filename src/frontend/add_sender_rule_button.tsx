@@ -1,5 +1,5 @@
 import React from 'react';
-import type { PersonDto } from '../server/types/thread.js';
+import type { PersonDto } from '../shared/types/thread.js';
 
 interface AddSenderRuleButtonProps {
 	person: PersonDto | undefined;

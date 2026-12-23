@@ -207,13 +207,29 @@ export function followUpStatus({threadId, facts, state, businessDays, now}: {
 	return {kind: 'waiting', hiddenUntilRaised: newestMessage !== undefined && ignored.includes(newestMessage.messageId)};
 }
 
+/**
+ * Whether a thread with this follow-up status shows in the list: an inbox
+ * thread in its usual place unless "Not a real reply" hides it until the
+ * reminder fires, and any raised thread in "Awaiting reply".
+ */
+export function isListed(inInbox: boolean, followUp: FollowUpStatus): boolean {
+	switch (followUp.kind) {
+		case 'raised':
+			return true;
+		case 'waiting':
+			return inInbox && !followUp.hiddenUntilRaised;
+		case 'untracked':
+			return inInbox;
+	}
+}
+
 function isWeekend(date: Date): boolean {
 	return date.getDay() === 0 || date.getDay() === 6;
 }
 
 /**
- * The moment `days` business days (Monday to Friday, in the server's time
- * zone, no holidays) after `start`, at the same time of day. E.g. Friday 3pm
+ * The moment `days` business days (Monday to Friday, in the running
+ * process's time zone, no holidays) after `start`, at the same time of day. E.g. Friday 3pm
  * plus 3 is Wednesday 3pm; Saturday 10am plus 1 is Monday 10am.
  */
 export function addBusinessDays(start: number, days: number): number {

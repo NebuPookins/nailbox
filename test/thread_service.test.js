@@ -69,12 +69,10 @@ test('getMostRelevantThreads tolerates repository threads and returns formatted 
 
 	const results = await threadService.getMostRelevantThreads({
 		hideUntils: {
-			get: () => ({
-				getVisibility: () => 'updated',
-				isWhenIHaveTime: () => false,
-			}),
+			get: () => ({type: 'none'}),
 			comparator: () => () => 0,
 		},
+		now: 20,
 		limit: 100,
 	});
 
@@ -197,12 +195,9 @@ test('saveThreadPayload skips reading and rewriting a cached thread whose histor
 	assert.equal(markedRefreshed, true);
 });
 
-function hideUntilsWith(visibilityOf) {
+function hideUntilsOf(hideUntil) {
 	return {
-		get: ({threadId}) => ({
-			getVisibility: () => visibilityOf(threadId),
-			isWhenIHaveTime: () => false,
-		}),
+		get: () => hideUntil,
 		comparator: () => () => 0,
 	};
 }
@@ -224,12 +219,14 @@ test('getMostRelevantThreads applies the current hideUntils on every call', asyn
 	};
 	const threadService = createThreadService({threadRepository: {listThreadSummaries: async () => [fields]}});
 
-	const visible = await threadService.getMostRelevantThreads({hideUntils: hideUntilsWith(() => 'visible')});
+	const listed = (hideUntil, now) => threadService.getMostRelevantThreads({hideUntils: hideUntilsOf(hideUntil), now});
+
+	const visible = await listed({type: 'timestamp', value: 10, hiddenOn: 6}, 20);
 	assert.deepEqual(visible.map((t) => t.visibility), ['visible']);
 
-	const hidden = await threadService.getMostRelevantThreads({hideUntils: hideUntilsWith(() => 'hidden')});
+	const hidden = await listed({type: 'timestamp', value: 30, hiddenOn: 6}, 20);
 	assert.deepEqual(hidden, []);
 
-	const again = await threadService.getMostRelevantThreads({hideUntils: hideUntilsWith(() => 'stale')});
+	const again = await listed({type: 'none'}, 30 * 24 * 60 * 60 * 1000);
 	assert.deepEqual(again.map((t) => t.visibility), ['stale']);
 });

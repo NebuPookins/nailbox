@@ -1,5 +1,6 @@
 import { humanizeDuration } from './display_format.js';
-import type { PersonDto, ThreadMessageDto } from '../server/types/thread.js';
+import type { ThreadMessageDto } from '../server/types/thread.js';
+import type { PersonDto } from '../shared/types/thread.js';
 import type { ThreadOpenPayload } from './thread_grouping.js';
 import type { Result, ThreadDataResponse } from './api.js';
 import type { Messenger, MsgHandle } from './messenger_shim.js';

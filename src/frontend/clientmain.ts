@@ -11,7 +11,8 @@ import { retryWithBackoff } from './retry.js';
 import { createIslandManager } from './island_manager.js';
 import { wireModals } from './modal_wiring.js';
 import { createThreadUpdatesSocket } from './thread_updates_socket.js';
-import { type GroupingRulesConfig, type ThreadOpenPayload } from './thread_grouping.js';
+import { type ThreadOpenPayload } from './thread_grouping.js';
+import type { GroupingRulesConfig } from '../shared/types/grouping_rules.js';
 import {
 	initialThreadListState,
 	changeConfirmed,

@@ -38,7 +38,7 @@ import { createSummaryRepository } from './src/server/repositories/summary_repos
 import { loadFollowUpRepository } from './src/server/repositories/follow_up_repository.js';
 import registerFollowUpRoutes from './src/server/routes/follow_up_routes.js';
 import { startFollowUpReminderWatcher } from './src/server/services/follow_up_reminder_watcher.js';
-import { DEFAULT_FOLLOW_UP_BUSINESS_DAYS } from './src/server/domain/follow_up.js';
+import { DEFAULT_FOLLOW_UP_BUSINESS_DAYS } from './src/shared/follow_up.js';
 import { parseRuntimeSettings, type RuntimeSettings } from './src/server/settings/runtime_settings.js';
 import { createRequestGuardMiddleware, guardUpgrade } from './src/server/security/request_guard.js';
 import { createShutdownHandler } from './src/server/services/shutdown.js';

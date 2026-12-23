@@ -1,5 +1,5 @@
 import { senderKeyFor, type RenderMode, type SenderRenderModes } from '../server/types/config.js';
-import type { PersonDto } from '../server/types/thread.js';
+import type { PersonDto } from '../shared/types/thread.js';
 
 const DEFAULT_RENDER_MODE: RenderMode = 'original';
 

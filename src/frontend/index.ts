@@ -12,7 +12,8 @@ import { mountThreadViewerIsland } from './thread_viewer_island.js';
 import type { ThreadViewerAdapter } from './thread_viewer_island.js';
 import type { RenderMode, SenderRenderModes, TrustedImageSenders } from '../server/types/config.js';
 import type { Notify } from './island_manager.js';
-import type { GroupingRulesConfig, NoReplyNeededPayload, SetStarredPayload, ThreadGroup, ThreadOpenPayload, ThreadRowItem } from './thread_grouping.js';
+import type { NoReplyNeededPayload, SetStarredPayload, ThreadGroup, ThreadOpenPayload, ThreadRowItem } from './thread_grouping.js';
+import type { GroupingRulesConfig } from '../shared/types/grouping_rules.js';
 import type { GroupingRulesDebugIsland } from './grouping_rules_debug_island.js';
 
 export function mountGroupingRulesSettings({ container, onSaved }: {

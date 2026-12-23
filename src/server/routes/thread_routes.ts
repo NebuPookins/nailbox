@@ -2,8 +2,9 @@ import util from 'util';
 
 import type {Application, Request, Response} from 'express';
 
-import {DEFAULT_FOLLOW_UP_BUSINESS_DAYS} from '../domain/follow_up.js';
-import {getEmailGroupingRules, groupThreads} from '../domain/grouping_rules.js';
+import {DEFAULT_FOLLOW_UP_BUSINESS_DAYS} from '../../shared/follow_up.js';
+import {getEmailGroupingRules} from '../domain/grouping_rules.js';
+import {groupThreads} from '../../shared/grouping_rules.js';
 import {removeThreadFromBundle} from '../../../models/bundle.js';
 import {
 	normalizeGroupingRulesConfig,
@@ -12,7 +13,8 @@ import {
 	normalizeTrustedImageSenderDto,
 } from '../validation/contracts.js';
 import {summarizeWithAnthropic, SummaryProviderError} from '../services/anthropic_summary_service.js';
-import type {PersonDto, ThreadMessageDto} from '../types/thread.js';
+import type {ThreadMessageDto} from '../types/thread.js';
+import type {PersonDto} from '../../shared/types/thread.js';
 
 /** How many rows each group on the main page shows. */
 const MAX_ITEMS_PER_GROUP = 10;
@@ -144,8 +146,10 @@ export default function registerThreadRoutes(app: Application, dependencies: any
 
 	app.get('/api/threads/grouped', async function(req: Request, res: Response) {
 		try {
+			const now = Date.now();
 			const allThreads = await threadService.getMostRelevantThreads({
 				hideUntils,
+				now,
 				limit: Infinity,
 				followUpBusinessDays: followUpBusinessDays(),
 			});
@@ -154,7 +158,7 @@ export default function registerThreadRoutes(app: Application, dependencies: any
 				allThreads,
 				bundleList,
 				getEmailGroupingRules(config),
-				hideUntils.comparator(),
+				hideUntils.comparator(now),
 				MAX_ITEMS_PER_GROUP,
 			);
 			res.status(200).type('application/json').send(orderedGroupThreads);

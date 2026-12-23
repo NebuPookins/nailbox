@@ -1,4 +1,4 @@
-import type { PersonDto } from '../server/types/thread.js';
+import type { PersonDto } from '../shared/types/thread.js';
 
 /**
  * Formats a person for display as `Name (email)`, falling back to whichever of

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { CONDITION_TYPE_CONTAINS_LABELS } from './thread_grouping.js';
-import type { ConditionType, GroupingRulesConfig } from './thread_grouping.js';
+import type { ConditionType, GroupingRulesConfig } from '../shared/types/grouping_rules.js';
 import type { JsonValue, Result } from './api.js';
 import { addCondition, describeConditions, resolvePattern } from './sender_rule_presenter.js';
 

@@ -1,9 +1,7 @@
-import type { PersonDto } from '../server/types/thread.js';
+import type { ConditionType, SortType } from '../shared/types/grouping_rules.js';
+import type { PersonDto } from '../shared/types/thread.js';
 
 type Visibility = 'updated' | 'visible' | 'when-i-have-time' | 'stale' | 'hidden';
-export type SortType = 'mostRecent' | 'shortest';
-export type ConditionType = 'sender_name' | 'sender_email' | 'subject';
-
 export const CONDITION_TYPE_CONTAINS_LABELS: Record<ConditionType, string> = {
 	sender_name: 'Sender name contains',
 	sender_email: 'Sender email contains',
@@ -83,20 +81,4 @@ export interface ThreadGroup {
 	label: string;
 	items: ThreadRowItem[];
 	sortType?: SortType;
-}
-
-export interface GroupingCondition {
-	type: ConditionType;
-	value: string;
-}
-
-export interface GroupingRule {
-	name: string;
-	priority: number;
-	sortType: SortType;
-	conditions: GroupingCondition[];
-}
-
-export interface GroupingRulesConfig {
-	rules: GroupingRule[];
 }

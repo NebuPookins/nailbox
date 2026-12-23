@@ -2,7 +2,7 @@ import util from 'util';
 
 import type {Application, Request, Response} from 'express';
 
-import {isAwaitingReply, replyMessageIds} from '../domain/follow_up.js';
+import {isAwaitingReply, replyMessageIds} from '../../shared/follow_up.js';
 import type {FollowUpRepository} from '../repositories/follow_up_repository.js';
 import {refreshSingleThreadFromGmail} from '../services/gmail_sync_service.js';
 import {normalizeMessageIdsDto} from '../validation/contracts.js';

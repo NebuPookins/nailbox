@@ -1,5 +1,6 @@
 import type { TrustedImageSenders } from '../server/types/config.js';
-import type { PersonDto, SenderVerification } from '../server/types/thread.js';
+import type { SenderVerification } from '../server/types/thread.js';
+import type { PersonDto } from '../shared/types/thread.js';
 import type { RemoteContent } from './email_srcdoc.js';
 import { senderKeyOf } from './render_mode.js';
 

@@ -11,8 +11,8 @@ import {
 	markNoReplyNeeded,
 	replyMessageIds,
 	unignoreReplies,
-} from '../src/server/domain/follow_up.js';
-import { groupThreads } from '../src/server/domain/grouping_rules.js';
+} from '../src/shared/follow_up.js';
+import { groupThreads } from '../src/shared/grouping_rules.js';
 import { loadFollowUpRepository } from '../src/server/repositories/follow_up_repository.js';
 import { createThreadService } from '../src/server/services/thread_service.js';
 import { startFollowUpReminderWatcher } from '../src/server/services/follow_up_reminder_watcher.js';
@@ -141,8 +141,9 @@ function summaryOf(messageData, labelIds) {
 	};
 }
 
+// Hidden after every message here and already expired, so always visible.
 const VISIBLE = {
-	get: () => ({ getVisibility: () => 'visible', isWhenIHaveTime: () => false }),
+	get: () => ({ type: 'timestamp', value: 0, hiddenOn: Number.MAX_SAFE_INTEGER }),
 	comparator: () => () => 0,
 };
 

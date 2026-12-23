@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import type { ThreadMessageDto, PersonDto } from '../server/types/thread.js';
+import type { ThreadMessageDto } from '../server/types/thread.js';
+import type { PersonDto } from '../shared/types/thread.js';
 import type { EmailSummaryDto } from '../server/types/email_summary.js';
 import type { ThreadOpenPayload } from './thread_grouping.js';
 import { AddSenderRuleButton } from './add_sender_rule_button.js';

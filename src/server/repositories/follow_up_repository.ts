@@ -5,7 +5,7 @@ import {
 	markNoReplyNeeded,
 	unignoreReplies,
 	type FollowUpState,
-} from '../domain/follow_up.js';
+} from '../../shared/follow_up.js';
 import {normalizeFollowUpState} from '../validation/contracts.js';
 
 const PATH_TO_FOLLOW_UPS = 'data/followUps.json';

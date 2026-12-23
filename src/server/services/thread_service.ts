@@ -10,42 +10,28 @@ import {
 	followUpFactsOf,
 	followUpStatus,
 	isAwaitingReply,
+	isListed,
 	replyMessageIds,
 	type FollowUpFacts,
-	type FollowUpStatus,
-} from '../domain/follow_up.js';
+} from '../../shared/follow_up.js';
+import {isWhenIHaveTime, visibilityOf} from '../../shared/hide_until.js';
+import {isInInbox} from '../../shared/labels.js';
 import type {FollowUpRepository} from '../repositories/follow_up_repository.js';
 import {countWords, htmlToPlainText, readTimeSecondsFor, sanitizeEmailHtml} from './email_html.js';
 import {verifySender} from './sender_verification.js';
 import {
-	isInInbox,
 	isThreadId,
 	normalizeThreadMessageDto,
 	normalizeThreadSummaryDto,
 	validateThreadPayload,
 } from '../validation/contracts.js';
-import type {PersistedMessage, PersistedThread, ThreadSummaryDto, ThreadMessageDto, ThreadSummaryFields} from '../types/thread.js';
+import type {PersistedMessage, PersistedThread, ThreadMessageDto} from '../types/thread.js';
+import type {ThreadSummaryDto, ThreadSummaryFields} from '../../shared/types/thread.js';
 
 const logger = createLogger({filename: 'src/server/services/thread_service.ts', level: 'info'});
 
 // Without a follow-up repository nothing is tracked: no sent mail is that new.
 const NOTHING_TRACKED = {read: () => emptyFollowUpState(Number.POSITIVE_INFINITY)};
-
-/**
- * Whether a thread with this follow-up status shows in the list: an inbox
- * thread in its usual place unless "Not a real reply" hides it until the
- * reminder fires, and any raised thread in "Awaiting reply".
- */
-function isListed(inInbox: boolean, followUp: FollowUpStatus): boolean {
-	switch (followUp.kind) {
-		case 'raised':
-			return true;
-		case 'waiting':
-			return inInbox && !followUp.hiddenUntilRaised;
-		case 'untracked':
-			return inInbox;
-	}
-}
 
 export function createThreadService(dependencies: {
 	threadRepository?: any;
@@ -170,8 +156,8 @@ export function createThreadService(dependencies: {
 				const hideUntil = hideUntils.get({threadId: fields.threadId, lastUpdated: fields.lastUpdated});
 				return [normalizeThreadSummaryDto({
 					...fields,
-					visibility: hideUntil.getVisibility(fields.lastUpdated, now),
-					isWhenIHaveTime: hideUntil.isWhenIHaveTime(),
+					visibility: visibilityOf(hideUntil, fields.lastUpdated, now),
+					isWhenIHaveTime: isWhenIHaveTime(hideUntil),
 					awaitingReply: followUp.kind === 'raised',
 				})];
 			} catch (error) {
@@ -179,7 +165,7 @@ export function createThreadService(dependencies: {
 				return [];
 			}
 		}).filter((x) => x.visibility !== 'hidden');
-		formattedThreads.sort(hideUntils.comparator());
+		formattedThreads.sort(hideUntils.comparator(now));
 		formattedThreads.length = Math.min(formattedThreads.length, limit);
 		return formattedThreads;
 	}

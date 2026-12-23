@@ -3,10 +3,14 @@ export type GroupingCondition =
 	| {type: 'sender_email'; value: string}
 	| {type: 'subject'; value: string};
 
+export type SortType = 'mostRecent' | 'shortest';
+
+export type ConditionType = GroupingCondition['type'];
+
 export interface GroupingRule {
 	name: string;
 	priority: number;
-	sortType: 'mostRecent' | 'shortest';
+	sortType: SortType;
 	conditions: GroupingCondition[];
 }
 
