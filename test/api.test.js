@@ -41,3 +41,73 @@ test('loadMailbox fails on a response that is not a mailbox', async (t) => {
 
 	assert.equal((await createAppApi().loadMailbox()).ok, false);
 });
+
+const THREAD = {
+	messages: [{
+		deleted: false, messageId: 'm1', from: [{ name: 'Al' }], senderVerification: 'verified', to: [], date: 1,
+		body: { html: '<p>h\u00e9</p>', plainText: 'h\u00e9' }, wordcount: 1, timeToReadSeconds: 1, attachments: [],
+	}],
+	inInbox: true,
+	replyMessageIds: [],
+};
+
+function respondWithStream(t, chunks, { status = 200, failure } = {}) {
+	const body = new ReadableStream({
+		start(controller) {
+			chunks.forEach((chunk) => controller.enqueue(chunk));
+		},
+		pull(controller) {
+			if (failure === undefined) {
+				controller.close();
+			} else {
+				controller.error(failure);
+			}
+		},
+	});
+	t.mock.method(globalThis, 'fetch', async () => new Response(body, { status, headers: { 'content-type': 'application/json' } }));
+}
+
+/** The bytes of `value` as JSON, a few at a time, so that some characters are split. */
+function chunked(value) {
+	const bytes = new TextEncoder().encode(JSON.stringify(value));
+	return Array.from({ length: Math.ceil(bytes.length / 3) }, (_, i) => bytes.slice(i * 3, i * 3 + 3));
+}
+
+test('getThreadData tells of progress as the response arrives', async (t) => {
+	const chunks = chunked(THREAD);
+	respondWithStream(t, chunks);
+	let progress = 0;
+
+	const result = await createAppApi().getThreadData('a', { onProgress: () => { progress++; } });
+
+	assert.deepEqual(result, { ok: true, value: THREAD });
+	// Once for the headers and once per chunk.
+	assert.equal(progress, chunks.length + 1);
+});
+
+test('getThreadData reports the server\'s error while telling of progress', async (t) => {
+	respondWithStream(t, chunked({ message: 'No such thread' }), { status: 404 });
+
+	const result = await createAppApi().getThreadData('a', { onProgress: () => {} });
+
+	assert.equal(result.ok, false);
+	assert.equal(result.error.message, 'No such thread');
+	assert.equal(result.error.status, 404);
+});
+
+test('getThreadData fails when the response breaks off', async (t) => {
+	respondWithStream(t, chunked(THREAD).slice(0, 2), { failure: new TypeError('network lost') });
+
+	const result = await createAppApi().getThreadData('a', { onProgress: () => {} });
+
+	assert.equal(result.ok, false);
+	assert.equal(result.error.message, 'network lost');
+});
+
+test('getThreadData fails on a response without a body', async (t) => {
+	t.mock.method(globalThis, 'fetch', async () => new Response(null, { headers: { 'content-type': 'application/json' } }));
+
+	const result = await createAppApi().getThreadData('a', { onProgress: () => {} });
+
+	assert.equal(result.ok, false);
+});

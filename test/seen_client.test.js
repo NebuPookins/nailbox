@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 
 import { createAppApi } from '../src/frontend/api.js';
 import { seenInViewer } from '../src/frontend/seen_thread.js';
+import { seenOf, shownThreadOf, updatedView } from '../src/frontend/thread_view_update.js';
+import { message, threadData } from './support/thread_data_fixtures.js';
 import { createThreadActionController } from '../src/frontend/thread_action_controller.js';
 import { createThreadListStore } from '../src/frontend/thread_list_store.js';
 import { createThreadViewerController } from '../src/frontend/thread_viewer_controller.js';
@@ -213,4 +215,23 @@ test('hiding a bundle leaves a member the user has not seen where it is', async 
 	const t3 = mailboxView(app.threadList.mailbox(), NOW, 10).flatMap((group) => group.items).find((item) => item.type === 'bundle');
 	assert.ok(t3.threadIds.includes('t3'));
 	assert.equal(app.threadList.mailbox().hideUntils.t3, undefined);
+});
+
+test('an action before an arrival has been on screen sends only what was seen', async (t) => {
+	const facts = mailbox([thread('a', { messageIds: ['m1', 'm2'], lastUpdated: NOW })]);
+	const app = client(t, undefined, facts);
+	const viewer = createThreadViewerController({
+		appApi: app.appApi,
+		getThreadData: async () => { throw new Error('unused'); },
+		messengerGetter: app.messengerGetter,
+		threadActionController: app.controller,
+	});
+	const download = (...messages) => threadData([], { messages });
+	const first = message('m1', { date: NOW - HOUR });
+	const view = updatedView(shownThreadOf(download(first)), download(first, message('m2', { date: NOW })));
+
+	assert.deepEqual(seenOf(view), { messageIds: ['m1'], lastUpdated: NOW - HOUR });
+	await viewer.archiveCurrentThread({ threadId: 'a', seen: seenOf(view), hideModal() {} });
+
+	assert.deepEqual(app.requests.map((request) => request.body), [{ seenMessageIds: ['m1'] }]);
 });

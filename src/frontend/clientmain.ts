@@ -15,6 +15,8 @@ import { type ThreadOpenPayload } from './thread_grouping.js';
 import type { GroupingRulesConfig } from '../shared/types/grouping_rules.js';
 import { createThreadListStore } from './thread_list_store.js';
 import type { ThreadListView } from '../shared/mailbox.js';
+import { createThreadDataStore } from './thread_data_store.js';
+import { shownThreadIds } from './thread_data_state.js';
 import type { SeenThread } from './seen_thread.js';
 import type { Result, ThreadDataResponse } from './api.js';
 import type { LabelResponse, HideUntilValue, AppApi } from './api.js';
@@ -75,6 +77,16 @@ document.addEventListener('DOMContentLoaded', function() {
 	var threadRefreshInFlight = false;
 	var pendingThreadRefresh = false;
 	var threadList = createThreadListStore({ now: function() { return Date.now(); }, render: renderThreadList });
+	var threadData = createThreadDataStore({
+		fetchThreadData: function(threadId, options) { return appApi.getThreadData(threadId, options); },
+		mailbox: threadList.mailbox,
+		isActive: function() { return authStatus.connected && document.visibilityState === 'visible'; },
+		now: function() { return Date.now(); },
+		setTimer: function(callback, delayMs) {
+			const timer = setTimeout(callback, delayMs);
+			return function() { clearTimeout(timer); };
+		},
+	});
 
 	String.prototype.hashCode = function(this: string): number {
 		var hash = 0;
@@ -100,6 +112,7 @@ document.addEventListener('DOMContentLoaded', function() {
 	}
 
 	function clearThreadViewerState(): void {
+		threadData.unwatch();
 		if (threadViewerIsland) {
 			threadViewerIsland.clear();
 		}
@@ -108,12 +121,14 @@ document.addEventListener('DOMContentLoaded', function() {
 function renderSetupNeededState(message?: string): void {
 		authShellIsland.setSetupNeeded(message);
 		threadList.discard();
+		threadData.discard();
 		islands.clearThreadList();
 	}
 
 	function renderDisconnectedState(message?: string): void {
 		authShellIsland.setDisconnected(message);
 		threadList.discard();
+		threadData.discard();
 		islands.clearThreadList();
 	}
 
@@ -193,6 +208,7 @@ function renderSetupNeededState(message?: string): void {
 			islandState.instance.setView(view, pendingStarThreadIds, animateRemovals);
 		}
 		authShellIsland.showThreadListState(view.groups.length === 0);
+		threadData.listRendered(shownThreadIds(view));
 	}
 
 	async function updateUiWithThreadsFromServer(updateMessenger: MsgHandle): Promise<void> {
@@ -252,7 +268,7 @@ function renderSetupNeededState(message?: string): void {
 	// Retries only transient failures (network errors, 5xx). The caller reports the final
 	// error on the handle, so this only announces the retries.
 	function getThreadData(threadId: string, updateMessenger: MsgHandle): Promise<Result<ThreadDataResponse>> {
-		return retryWithBackoff(function() { return appApi.getThreadData(threadId); }, {
+		return retryWithBackoff(function() { return threadData.load(threadId); }, {
 			maxAttempts: THREAD_DATA_MAX_ATTEMPTS,
 			baseDelayMs: THREAD_DATA_RETRY_BASE_DELAY_MS,
 			sleep: function(ms) { return new Promise<void>(function(resolve) { setTimeout(resolve, ms); }); },
@@ -365,6 +381,7 @@ function renderSetupNeededState(message?: string): void {
 		messengerGetter: messengerGetter,
 		threadList: threadList,
 		refreshThreadList: refreshThreadList,
+		forgetThreadData: threadData.forget,
 	});
 	var islands = createIslandManager({
 		frontendApi: frontendApi,
@@ -437,6 +454,7 @@ function renderSetupNeededState(message?: string): void {
 	var threadViewerController = createThreadViewerController({
 		appApi: appApi,
 		getThreadData: getThreadData,
+		threadData: threadData,
 		messengerGetter: messengerGetter,
 		threadActionController: threadActionController
 	});
@@ -490,6 +508,8 @@ function renderSetupNeededState(message?: string): void {
 		summarizeMessage: async function(threadId, messageId) {
 			const result = await appApi.summarizeMessage(threadId, messageId);
 			if (!result.ok) throw result.error;
+			// The held copy lacks the new summary.
+			threadData.forget(threadId);
 			return result.value;
 		},
 		hideModal: function() { hideModal(threadViewer); },
@@ -654,6 +674,7 @@ function renderSetupNeededState(message?: string): void {
 	document.addEventListener('visibilitychange', function() {
 		if (document.visibilityState === 'visible') {
 			onTimePassed();
+			threadData.resume();
 		}
 	});
 

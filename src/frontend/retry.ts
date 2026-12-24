@@ -1,11 +1,16 @@
 import type { Result } from './api.js';
 
+/** The HTTP status a failed request got; null if no response arrived. */
+export function httpStatusOf(error: Error): number | null {
+	return 'status' in error && typeof error.status === 'number' ? error.status : null;
+}
+
 /**
  * Whether a failed request is worth repeating: network failures (no HTTP status on the
  * error) and server-side 5xx responses. Any other HTTP status (e.g. 4xx) is final.
  */
 export function isRetryableError(error: Error): boolean {
-	const status = 'status' in error && typeof error.status === 'number' ? error.status : null;
+	const status = httpStatusOf(error);
 	return status === null || status >= 500;
 }
 

@@ -103,6 +103,13 @@ export function mailboxView(mailbox: Mailbox, now: number, maxItemsPerGroup: num
 	return threadListViewOf(mailbox, now, maxItemsPerGroup).groups;
 }
 
+/** The threads of the groups' rows, bundle members included, in display order; one in several groups repeats. */
+export function threadIdsOfGroups(groups: readonly ThreadGroupDto[]): string[] {
+	return groups
+		.flatMap((group) => group.items)
+		.flatMap((item) => (item.type === 'bundle' ? item.threadIds : [item.threadId]));
+}
+
 /** threadIds plus every thread bundled with any of them. */
 function withBundleMates(threadIds: ReadonlySet<string>, bundles: readonly MailboxBundle[]): ReadonlySet<string> {
 	const expanded = new Set([
@@ -132,9 +139,7 @@ export function mailboxWindow(
 	const hideUntilFor = hideUntilLookup(mailbox.hideUntils);
 
 	const {groups, listedThreadIds: listedNow} = threadListViewOf(mailbox, now, itemsPerGroup);
-	const topThreadIds = groups
-		.flatMap((group) => group.items)
-		.flatMap((item) => (item.type === 'bundle' ? item.threadIds : [item.threadId]));
+	const topThreadIds = threadIdsOfGroups(groups);
 	const startingToShow = listedThreads(mailbox.threads, hideUntilFor, later)
 		.map((thread) => thread.threadId)
 		.filter((threadId) => !listedNow.has(threadId));

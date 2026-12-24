@@ -1,10 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import type { ThreadMessageDto } from '../server/types/thread.js';
+import { firstUnseenId, inReplyToOf, markVisible, offersNotARealReply, replyStartedAgainst, seenOf, updatedView, type ShownThread, type ViewerMessage } from './thread_view_update.js';
+import type { ThreadDataResponse } from './api.js';
 import type { PersonDto } from '../shared/types/thread.js';
 import type { EmailSummaryDto } from '../server/types/email_summary.js';
 import type { ThreadOpenPayload } from './thread_grouping.js';
-import { seenInViewer, type SeenThread } from './seen_thread.js';
+import type { SeenThread } from './seen_thread.js';
+import { NewMessageButton, useArrivalsOnScreen } from './thread_arrivals.js';
 import { AddSenderRuleButton } from './add_sender_rule_button.js';
 import { formatFileSize, formatPrettyTimestamp } from './display_format.js';
 import { formatPerson } from './person_presenter.js';
@@ -24,12 +26,6 @@ import { remoteContentFor as remoteContentForMessage, senderToTrustFor } from '.
 import { RENDER_MODES, type RenderMode, type SenderRenderModes, type TrustedImageSenders } from '../server/types/config.js';
 import { renderModeFor, senderKeyOf } from './render_mode.js';
 
-type ThreadMessage = ThreadMessageDto & { duration?: string };
-
-interface DeletedMessagesPayload {
-	num: number;
-	threadId: string;
-}
 
 interface ThreadViewerState {
 	threadId: string | null;
@@ -38,9 +34,12 @@ interface ThreadViewerState {
 	receivers: PersonDto[];
 	loadingText: string;
 	isLoading: boolean;
-	messages: ThreadMessage[];
-	deletedMessages: DeletedMessagesPayload | null;
+	messages: readonly ViewerMessage[];
+	unseenIds: ReadonlySet<string>;
+	deletedCount: number;
 	replyText: string;
+	/** The message the reply was started against; null while there is no reply text. */
+	replyStartedAgainst: string | null;
 	/** Saved render mode per sender; null until first loaded. Kept across threads. */
 	senderRenderModes: SenderRenderModes | null;
 	/** Modes picked for messages that have no sender to remember them by. */
@@ -66,8 +65,10 @@ function emptyThreadState({ senderRenderModes, trustedImageSenders }: Pick<Threa
 		loadingText: '',
 		isLoading: false,
 		messages: [],
-		deletedMessages: null,
+		unseenIds: new Set(),
+		deletedCount: 0,
 		replyText: '',
+		replyStartedAgainst: null,
 		senderRenderModes,
 		messageRenderModes: {},
 		trustedImageSenders,
@@ -246,7 +247,7 @@ function RemoteImagesBar({ onLoadImages, onAlwaysLoadImages }: RemoteImagesBarPr
 }
 
 interface MessageBodyProps {
-	message: ThreadMessage;
+	message: ViewerMessage;
 	mode: RenderMode;
 	remoteContent: RemoteContent;
 	onLoadImages: () => void;
@@ -302,7 +303,7 @@ function framedBodyFor(html: string, mode: Exclude<RenderMode, 'plain'>, remoteC
 	};
 }
 
-function formatSenderForTitle(message: ThreadMessage): string {
+function formatSenderForTitle(message: ViewerMessage): string {
 	const sender = message.from.find(function(person) { return person !== null; });
 	return sender ? formatPerson(sender) : 'unknown sender';
 }
@@ -333,7 +334,7 @@ function RenderModeSwitch({ mode, onChange }: RenderModeSwitchProps) {
 }
 
 interface MessagePanelProps {
-	message: ThreadMessage;
+	message: ViewerMessage;
 	renderMode: RenderMode | null;
 	remoteContent: RemoteContent;
 	onAddSenderRule: (senderEmail: string) => void;
@@ -442,15 +443,15 @@ interface ThreadViewerAppProps {
 	receivers: PersonDto[];
 	loadingText: string;
 	isLoading: boolean;
-	messages: ThreadMessage[];
-	deletedMessages: DeletedMessagesPayload | null;
+	messages: readonly ViewerMessage[];
+	deletedCount: number;
 	replyText: string;
-	lastMessageId: string | null;
+	inReplyTo: string | null;
 	threadId: string | null;
-	renderModeFor: (message: ThreadMessage) => RenderMode | null;
-	remoteContentFor: (message: ThreadMessage) => RemoteContent;
-	onRenderModeChange: (message: ThreadMessage, mode: RenderMode) => void;
-	onLoadImages: (message: ThreadMessage) => void;
+	renderModeFor: (message: ViewerMessage) => RenderMode | null;
+	remoteContentFor: (message: ViewerMessage) => RemoteContent;
+	onRenderModeChange: (message: ViewerMessage, mode: RenderMode) => void;
+	onLoadImages: (message: ViewerMessage) => void;
 	onAlwaysLoadImages: (senderKey: string) => void;
 	onAddSenderRule: (senderEmail: string) => void;
 	onReplyTextChange: (text: string) => void;
@@ -462,6 +463,9 @@ interface ThreadViewerAppProps {
 	onMarkSpam: () => void;
 	inInbox: boolean;
 	showNotARealReply: boolean;
+	unseenIds: ReadonlySet<string>;
+	firstUnseenId: string | null;
+	onMessagesVisible: (messageIds: readonly string[]) => void;
 	onNotARealReply: () => void;
 	onOpenLaterPicker: () => void;
 	onOpenLabelPicker: () => void;
@@ -478,9 +482,9 @@ function ThreadViewerApp({
 	loadingText,
 	isLoading,
 	messages,
-	deletedMessages,
+	deletedCount,
 	replyText,
-	lastMessageId,
+	inReplyTo,
 	threadId,
 	renderModeFor,
 	remoteContentFor,
@@ -497,6 +501,9 @@ function ThreadViewerApp({
 	onMarkSpam,
 	inInbox,
 	showNotARealReply,
+	unseenIds,
+	firstUnseenId,
+	onMessagesVisible,
 	onNotARealReply,
 	onOpenLaterPicker,
 	onOpenLabelPicker,
@@ -505,6 +512,7 @@ function ThreadViewerApp({
 	onSummarizeMessage,
 	isSummarizing,
 }: ThreadViewerAppProps) {
+	const { threadsRef, bottomInset } = useArrivalsOnScreen(unseenIds, onMessagesVisible);
 	return (
 		<>
 			<div className="modal-header align-items-start">
@@ -534,12 +542,12 @@ function ThreadViewerApp({
 						/>
 					</div>
 				)}
-				<div className="threads">
-					{!isLoading && loadingText && messages.length === 0 && !deletedMessages && (
+				<div className="threads" ref={threadsRef}>
+					{!isLoading && loadingText && messages.length === 0 && deletedCount === 0 && (
 						<div>{loadingText}</div>
 					)}
-					{deletedMessages && (
-						<DeletedMessagesNotice num={deletedMessages.num} threadId={deletedMessages.threadId} />
+					{deletedCount > 0 && (
+						<DeletedMessagesNotice num={deletedCount} threadId={threadId ?? ''} />
 					)}
 					{messages.map(function(message, i) {
 						return (
@@ -570,12 +578,13 @@ function ThreadViewerApp({
 					<button
 						className="btn btn-primary reply-all"
 						disabled={isReplySending}
-						onClick={function() { onReplyAll(replyText, lastMessageId); }}
+						onClick={function() { onReplyAll(replyText, inReplyTo); }}
 					>
 						Reply all
 					</button>
 				</div>
 			</div>
+			{firstUnseenId !== null && <NewMessageButton messageId={firstUnseenId} bottomInset={bottomInset} />}
 			<div className="modal-footer">
 				<ThreadIdLabel threadId={threadId} />
 				{showNotARealReply ? (
@@ -686,12 +695,11 @@ interface MountThreadViewerIslandDeps {
 }
 
 export interface ThreadViewerAdapter {
-	appendDeletedMessages: (payload: DeletedMessagesPayload) => void;
-	appendMessage: (message: ThreadMessage) => void;
-	clearThreads: () => void;
-	setFollowUp: (followUp: { inInbox: boolean; replyMessageIds: string[] }) => void;
+	showThread: (shown: ShownThread) => void;
+	applyThreadData: (data: ThreadDataResponse) => void;
 	getCurrentThreadId: () => string | null;
 	hideLoading: () => void;
+	inInbox: boolean | undefined;
 	receivers: PersonDto[] | undefined;
 	senders: PersonDto[] | undefined;
 	setReceivers: (people: PersonDto[]) => void;
@@ -735,13 +743,19 @@ export function mountThreadViewerIsland({
 	let state: ThreadViewerState = emptyThreadState({ senderRenderModes: null, trustedImageSenders: [] });
 
 	function seen(): SeenThread | null {
-		return seenInViewer(state.messages);
+		return seenOf(state);
+	}
+
+	// Declared once, so that the observing of arrivals isn't restarted by every render.
+	function onMessagesVisible(messageIds: readonly string[]): void {
+		const next = markVisible(state, messageIds);
+		if (next !== state) {
+			state = next;
+			render();
+		}
 	}
 
 	function render() {
-		const lastMessageId = state.messages.length > 0
-			? state.messages[state.messages.length - 1].messageId
-			: null;
 		root.render(
 			<ThreadViewerApp
 				subject={state.subject}
@@ -750,9 +764,9 @@ export function mountThreadViewerIsland({
 				loadingText={state.loadingText}
 				isLoading={state.isLoading}
 				messages={state.messages}
-				deletedMessages={state.deletedMessages}
+				deletedCount={state.deletedCount}
 				replyText={state.replyText}
-				lastMessageId={lastMessageId}
+				inReplyTo={inReplyToOf(state, state.replyStartedAgainst)}
 				threadId={state.threadId}
 				renderModeFor={function(message) {
 					const override = state.messageRenderModes[message.messageId];
@@ -797,6 +811,7 @@ export function mountThreadViewerIsland({
 				isSummarizing={function(messageId) { return state.summarizingMessageIds.has(messageId); }}
 				onAddSenderRule={onAddSenderRule}
 				onReplyTextChange={function(text) {
+					state.replyStartedAgainst = replyStartedAgainst(state, state.replyStartedAgainst, text);
 					state.replyText = text;
 					render();
 				}}
@@ -814,6 +829,7 @@ export function mountThreadViewerIsland({
 						emailAddress: getEmailAddress(),
 						clearReply: function() {
 							state.replyText = '';
+							state.replyStartedAgainst = null;
 							render();
 						},
 						hideModal: hideModal,
@@ -847,7 +863,10 @@ export function mountThreadViewerIsland({
 					}).catch(reportError);
 				}}
 				inInbox={state.inInbox}
-				showNotARealReply={state.replyMessageIds.length > 0}
+				showNotARealReply={offersNotARealReply(state)}
+				unseenIds={state.unseenIds}
+				firstUnseenId={firstUnseenId(state)}
+				onMessagesVisible={onMessagesVisible}
 				onNotARealReply={function() {
 					onNotARealReply({
 						threadId: state.threadId,
@@ -909,23 +928,16 @@ export function mountThreadViewerIsland({
 			});
 		}
 		return {
-			appendDeletedMessages: function(payload) {
-				state.deletedMessages = { num: payload.num, threadId: payload.threadId };
+			showThread: function(shown) {
+				state = { ...state, ...shown };
 				render();
 			},
-			appendMessage: function(message) {
-				state.messages = state.messages.concat([message]);
-				render();
-			},
-			clearThreads: function() {
-				state.messages = [];
-				state.deletedMessages = null;
-				render();
-			},
-			setFollowUp: function(followUp) {
-				state.inInbox = followUp.inInbox;
-				state.replyMessageIds = followUp.replyMessageIds;
-				render();
+			applyThreadData: function(data) {
+				const next = updatedView(state, data);
+				if (next !== state) {
+					state = next;
+					render();
+				}
 			},
 			getCurrentThreadId: function() {
 				return state.threadId;
@@ -934,6 +946,7 @@ export function mountThreadViewerIsland({
 				state.isLoading = false;
 				render();
 			},
+			inInbox: threadSummary.inInbox,
 			receivers: threadSummary.receivers,
 			senders: threadSummary.senders,
 			setReceivers: function(people) {

@@ -13,6 +13,7 @@
  *   msgHandle.update({ type, message, action }) → msgHandle (chainable)
  */
 
+import { sameItems } from '../../helpers/arrays.js';
 import {
 	addAnnouncement,
 	currentAnnouncement,
@@ -36,7 +37,7 @@ export interface Messenger {
 	error(message: string): MsgHandle;
 }
 
-const FOOTER_ID = 'railbox-status-footer';
+export const FOOTER_ID = 'railbox-status-footer';
 
 type BootstrapColor = 'info' | 'success' | 'danger';
 
@@ -163,7 +164,7 @@ function sameEntries(a: readonly Announcement[] | null, b: readonly Announcement
 	if (a === null || b === null) {
 		return a === b;
 	}
-	return a.length === b.length && a.every((entry, index) => entry === b[index]);
+	return sameItems(a, b);
 }
 
 /** Restarts the highlight animation, but only when the current entry is new or was updated. */

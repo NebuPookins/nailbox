@@ -61,6 +61,11 @@ export interface ThreadMessageDto {
 	summary?: import('./email_summary.js').EmailSummaryDto;
 }
 
+/** A message as GET /api/threads/:id/messages sends it: without the unsanitized body, which only the server needs. */
+export type ListedThreadMessageDto = Omit<ThreadMessageDto, 'body'> & {
+	body: Omit<ThreadMessageDto['body'], 'original'>;
+};
+
 export interface ThreadModelLike {
 	_data: PersistedThread;
 	id(): string;

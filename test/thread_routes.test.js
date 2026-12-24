@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { HideUntilData } from '../models/hide_until.js';
+import { Thread } from '../models/thread.js';
 import { mailboxView } from '../src/shared/mailbox.js';
 import registerThreadRoutes from '../src/server/routes/thread_routes.js';
 import { createThreadRepository } from '../src/server/repositories/thread_repository.js';
@@ -205,6 +206,37 @@ test('thread messages route responds 404 for a thread that is not cached', async
 		await handler({ params: ['abc123'] }, res);
 		assert.equal(res.statusCode, 404);
 	});
+});
+
+test('the messages route leaves out the unsanitized body, which the single message route still sends', async () => {
+	const threadModel = new Thread({
+		id: 'abc123',
+		messages: [{
+			id: 'def456',
+			threadId: 'abc123',
+			labelIds: ['INBOX'],
+			snippet: '',
+			internalDate: '1000',
+			payload: {
+				headers: [{name: 'From', value: 'Al <al@example.com>'}],
+				mimeType: 'text/html',
+				body: {size: 1, data: Buffer.from('<p>Hi</p><script>x()</script>').toString('base64url')},
+			},
+		}],
+	});
+	const app = createFakeApp();
+	registerThreadRoutes(app, {
+		logger: { info() {}, error() {} },
+		threadService: createThreadService({ threadRepository: { async readThread() { return threadModel; } } }),
+	});
+	const listed = createFakeResponse();
+	const single = createFakeResponse();
+
+	await findHandler(app, 'GET', String(/^\/api\/threads\/([a-z0-9]+)\/messages$/))({ params: ['abc123'] }, listed);
+	await findHandler(app, 'GET', String(/^\/api\/threads\/([a-z0-9]+)\/messages\/([a-z0-9]+)$/))({ params: ['abc123', 'def456'] }, single);
+
+	assert.deepEqual(Object.keys(listed.body.messages[0].body).sort(), ['html', 'plainText']);
+	assert.match(single.body.body.original, /<script>/);
 });
 
 test('single message route responds 404 for a thread that is not cached', async () => {

@@ -101,6 +101,7 @@ export function createThreadActionController({
 	messengerGetter,
 	threadList,
 	refreshThreadList,
+	forgetThreadData,
 }: {
 	appApi: AppApi
 	messengerGetter: () => Messenger;
@@ -108,6 +109,8 @@ export function createThreadActionController({
 	threadList: Pick<ThreadListStore, 'mailbox' | 'begin' | 'run'>;
 	/** Refetches the list, after changes the server doesn't broadcast. */
 	refreshThreadList: () => void;
+	/** Drops the downloaded copy of a thread, after a change to it that adds no message. */
+	forgetThreadData: (threadId: string) => void;
 }) {
 	function capture(threadIds: readonly string[]): CapturedThread[] {
 		const mailbox = threadList.mailbox();
@@ -147,6 +150,7 @@ export function createThreadActionController({
 		actions,
 		request,
 		undo,
+		onChanged,
 	}: {
 		threadId: string;
 		startMessage: string;
@@ -162,6 +166,8 @@ export function createThreadActionController({
 			startMessage: string;
 			successMessage: string;
 		};
+		/** Called once the server has made the change, and again once it has undone it. */
+		onChanged?: () => void;
 	}): Promise<ActionResult> {
 		const actionMessenger = messengerGetter().info(startMessage);
 		if (!threadId) {
@@ -183,10 +189,12 @@ export function createThreadActionController({
 					actionMessenger.update({ type: 'error', message: undoResult.error.message || 'Undo failed.' });
 				} else {
 					actionMessenger.update({ type: 'success', message: undo.successMessage });
+					onChanged?.();
 				}
 			},
 		};
 		actionMessenger.update({ type: 'success', message: successMessage, action: undoAction });
+		onChanged?.();
 		return {
 			ok: true,
 		};
@@ -435,6 +443,7 @@ export function createThreadActionController({
 					startMessage: `Counting the reply in thread ${threadId} again...`,
 					successMessage: `The reply in thread ${threadId} counts again.`,
 				},
+				onChanged: () => forgetThreadData(threadId),
 			});
 		},
 		moveThreadToLabel(threadId: string, labelId: string, seen: SeenThread | null) {

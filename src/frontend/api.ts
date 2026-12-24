@@ -15,6 +15,10 @@ interface RequestOptions {
 	accept?: string;
 	body?: string;
 	headers?: Record<string, string>;
+	signal?: AbortSignal;
+	cache?: RequestCache;
+	/** Called when the response headers, and each chunk of the body, arrive. */
+	onProgress?: () => void;
 }
 
 export type HideUntilValue =
@@ -44,21 +48,36 @@ export type JsonValue = string | number | boolean | null | { [key: string]: Json
 
 export type Result<T> = { ok: true; value: T } | { ok: false; error: Error };
 
-async function readResponseBody(response: Response): Promise<Result<JsonValue>> {
-	const contentType = response.headers.get('content-type') || '';
-	if (contentType.includes('application/json')) {
-		try {
-			const value = await response.json();
-			return { ok: true, value };
-		} catch (error) {
-			return { ok: false, error: error as Error };
-		}
+/** The body as text, read a chunk at a time so that onProgress hears of each. */
+async function readTextInChunks(response: Response, onProgress: () => void): Promise<string> {
+	if (response.body === null) {
+		return '';
 	}
+	const reader = response.body.getReader();
+	const decoder = new TextDecoder();
+	async function readRest(text: string): Promise<string> {
+		const { done, value } = await reader.read();
+		if (done) {
+			return text + decoder.decode();
+		}
+		onProgress();
+		return readRest(text + decoder.decode(value, { stream: true }));
+	}
+	return readRest('');
+}
+
+async function readResponseBody(response: Response, onProgress: (() => void) | undefined): Promise<Result<JsonValue>> {
+	const contentType = response.headers.get('content-type') || '';
+	const isJson = contentType.includes('application/json');
 	try {
-		const value = await response.text();
-		return { ok: true, value };
+		if (onProgress === undefined) {
+			return { ok: true, value: isJson ? await response.json() : await response.text() };
+		}
+		const text = await readTextInChunks(response, onProgress);
+		return { ok: true, value: isJson ? JSON.parse(text) : text };
 	} catch (error) {
-		return { ok: false, error: error as Error };
+		console.error('Failed to read a response body', { url: response.url, status: response.status, contentType }, error);
+		return { ok: false, error: error instanceof Error ? error : new Error(String(error)) };
 	}
 }
 
@@ -195,7 +214,6 @@ const threadMessageSchema = z.object({
 	to: z.array(personSchema),
 	date: z.number(),
 	body: z.object({
-		original: z.string(),
 		html: z.string(),
 		plainText: z.string(),
 	}),
@@ -248,7 +266,7 @@ export type ThreadDataResponse = z.infer<typeof threadDataResponseSchema>;
 export type EmailSummaryResponse = NonNullable<z.infer<typeof threadMessageSchema>['summary']>;
 
 async function request(url: string, options: RequestOptions = {}): Promise<Result<JsonValue>> {
-	const { accept, ...fetchOptions } = options;
+	const { accept, onProgress, ...fetchOptions } = options;
 	const headers: Record<string, string> = {
 		...fetchOptions.headers,
 	};
@@ -270,10 +288,11 @@ async function request(url: string, options: RequestOptions = {}): Promise<Resul
 		console.error('Request failed before a response arrived', { url, method: fetchOptions.method ?? 'GET' }, error);
 		return { ok: false, error: error instanceof Error ? error : new Error(String(error)) };
 	}
+	onProgress?.();
 	if (response.status === 204) {
 		return { ok: true, value: null };
 	}
-	const bodyResult = await readResponseBody(response);
+	const bodyResult = await readResponseBody(response, onProgress);
 	if (!bodyResult.ok) {
 		return { ok: false, error: bodyResult.error };
 	}
@@ -391,8 +410,9 @@ export function createAppApi() {
 				}
 			});
 		},
-		getThreadData(threadId: string): Promise<Result<ThreadDataResponse>> {
+		getThreadData(threadId: string, options: Pick<RequestOptions, 'signal' | 'cache' | 'onProgress'> = {}): Promise<Result<ThreadDataResponse>> {
 			return request(`/api/threads/${threadId}/messages`, {
+				...options,
 				method: 'GET',
 			}).then(result => {
 				if (!result.ok) return result;

@@ -5,6 +5,8 @@ import {
 	createThreadViewerController,
 	normalizeBase64AttachmentData,
 } from '../src/frontend/thread_viewer_controller.js';
+import { seenInViewer } from '../src/frontend/seen_thread.js';
+import { message, threadData } from './support/thread_data_fixtures.js';
 
 function createMessengerGetter() {
 	const events = [];
@@ -34,6 +36,15 @@ function createMessengerGetter() {
 	};
 }
 
+const NOTHING_DOWNLOADED = { held: () => null, refresh() {}, watch() {}, unwatch() {} };
+
+const READ = message('msg-1', { timeToReadSeconds: 90 });
+const DOWNLOADED = threadData([], {
+	messages: [message('deleted-1', { deleted: true }), READ],
+	inInbox: false,
+	replyMessageIds: ['msg-1'],
+});
+
 function createController(overrides = {}) {
 	const { events, messengerGetter } = createMessengerGetter();
 	const controller = createThreadViewerController({
@@ -48,25 +59,9 @@ function createController(overrides = {}) {
 				return { ok: true, value: { id: 'sent-123' } };
 			},
 		},
-		getThreadData: overrides.getThreadData || (async () => ({ ok: true, value: {
-			messages: [
-				{
-					deleted: true,
-					messageId: 'deleted-1',
-					timeToReadSeconds: 0,
-					wordcount: 0,
-				},
-				{
-					deleted: false,
-					messageId: 'msg-1',
-					timeToReadSeconds: 90,
-					wordcount: 123,
-				},
-			],
-			inInbox: false,
-			replyMessageIds: ['msg-1'],
-		}})),
+		getThreadData: overrides.getThreadData || (async () => ({ ok: true, value: DOWNLOADED })),
 		messengerGetter,
+		threadData: overrides.threadData || NOTHING_DOWNLOADED,
 		threadActionController: overrides.threadActionController || {
 			async archiveThread(threadId) {
 				return { ok: Boolean(threadId) };
@@ -92,17 +87,8 @@ test('openThread renders deleted-message notice and non-deleted messages', async
 	let currentThreadId = null;
 
 	await controller.openThread({
-		appendDeletedMessages(payload) {
-			rendered.push(['deleted', payload]);
-		},
-		appendMessage(message) {
-			rendered.push(['message', message]);
-		},
-		clearThreads() {
-			rendered.push(['clear']);
-		},
-		setFollowUp(followUp) {
-			rendered.push(['followUp', followUp]);
+		showThread(shown) {
+			rendered.push(['thread', shown]);
 		},
 		getCurrentThreadId() {
 			return currentThreadId;
@@ -148,15 +134,12 @@ test('openThread renders deleted-message notice and non-deleted messages', async
 		['showLoading'],
 		['showModal'],
 		['hideLoading'],
-		['clear'],
-		['followUp', { inInbox: false, replyMessageIds: ['msg-1'] }],
-		['deleted', { num: 1, threadId: 'thread-1' }],
-		['message', {
-			deleted: false,
-			duration: '2 minutes',
-			messageId: 'msg-1',
-			timeToReadSeconds: 90,
-			wordcount: 123,
+		['thread', {
+			messages: [{ ...READ, duration: '2 minutes' }],
+			unseenIds: new Set(),
+			deletedCount: 1,
+			inInbox: false,
+			replyMessageIds: ['msg-1'],
 		}],
 	]);
 	assert.deepEqual(events, [
@@ -355,10 +338,7 @@ test('handleKeydown ignores Delete on a thread outside the inbox', async () => {
 function openOptions(overrides = {}) {
 	let currentThreadId = null;
 	return {
-		appendDeletedMessages() {},
-		appendMessage() {},
-		clearThreads() {},
-		setFollowUp() {},
+		showThread() {},
 		getCurrentThreadId() { return currentThreadId; },
 		hideLoading() {},
 		setReceivers() {},
@@ -391,7 +371,7 @@ test('openThread resolves the download announcement to an error when rendering t
 	t.mock.method(console, 'error', () => {});
 	const { controller, events } = createController();
 
-	await controller.openThread(openOptions({ appendMessage() { throw new Error('render exploded'); } }));
+	await controller.openThread(openOptions({ showThread() { throw new Error('render exploded'); } }));
 
 	assert.deepEqual(events, [
 		{ type: 'info', message: 'Downloading thread data for thread-1...' },
@@ -458,4 +438,92 @@ test('replyAll ignores a second call while one is in flight and accepts a new on
 	assert.equal(firstResult.ok, true);
 	assert.equal(third.ok, true);
 	assert.equal(sendCount, 2);
+});
+
+/** A viewer that records what it is told to show, as the island does. */
+function fakeViewer(overrides = {}) {
+	const viewer = { threadId: null, loading: false, messages: [], updates: [] };
+	return {
+		viewer,
+		options: openOptions({
+			setThreadId(value) { viewer.threadId = value; },
+			getCurrentThreadId() { return viewer.threadId; },
+			showLoading() { viewer.loading = true; },
+			showThread(shown) { viewer.messages = shown.messages; },
+			applyThreadData(data) { viewer.updates.push(data); },
+			...overrides,
+		}),
+	};
+}
+
+function heldCopy(data) {
+	const calls = [];
+	const watchers = [];
+	return {
+		calls,
+		watchers,
+		threadData: {
+			held: () => data,
+			refresh: (threadId) => calls.push(['refresh', threadId]),
+			watch: (threadId, shownMessageIds, onData) => watchers.push({ threadId, shownMessageIds, onData }),
+			unwatch() {},
+		},
+	};
+}
+
+const HELD = threadData([], { messages: [message('m1', { date: 5 })] });
+
+test('a held thread shows at once, with no loading state or announcement, and is then checked', () => {
+	const held = heldCopy(HELD);
+	const { controller, events } = createController({
+		threadData: held.threadData,
+		getThreadData: async () => { throw new Error('unused'); },
+	});
+	const { viewer, options } = fakeViewer();
+
+	controller.openThread(options);
+
+	// Already, without waiting for anything.
+	assert.deepEqual(viewer.messages.map((shown) => shown.messageId), ['m1']);
+	assert.equal(viewer.loading, false);
+	assert.deepEqual(events, []);
+	assert.deepEqual(held.calls, [['refresh', 'thread-1']]);
+	assert.deepEqual(held.watchers.map(({ threadId, shownMessageIds }) => [threadId, shownMessageIds]), [['thread-1', ['m1']]]);
+});
+
+test('after an instant open, what was seen is what is displayed, not what was since downloaded', () => {
+	const held = heldCopy(HELD);
+	const { controller } = createController({ threadData: held.threadData });
+	const { viewer, options } = fakeViewer();
+
+	controller.openThread(options);
+	held.watchers[0].onData({ ...HELD, messages: [...HELD.messages, message('m2', { date: 9 })] });
+
+	// Until the viewer displays it, the newer message hasn't been seen.
+	assert.deepEqual(seenInViewer(viewer.messages), { messageIds: ['m1'], lastUpdated: 5 });
+	assert.equal(viewer.updates.length, 1);
+});
+
+test('downloads for a thread that is no longer open are ignored', async () => {
+	const held = heldCopy(HELD);
+	const { controller } = createController({ threadData: held.threadData });
+	const { viewer, options } = fakeViewer();
+
+	await controller.openThread(options);
+	viewer.threadId = 'thread-2';
+	held.watchers[0].onData(HELD);
+
+	assert.deepEqual(viewer.updates, []);
+});
+
+test('a held thread shows the inbox buttons as the row it was opened from does', () => {
+	for (const [inInbox, expected] of [[false, false], [true, true], [undefined, true]]) {
+		const { controller } = createController({ threadData: heldCopy(HELD).threadData });
+		const shown = [];
+		const { options } = fakeViewer({ inInbox, showThread(one) { shown.push(one.inInbox); } });
+
+		controller.openThread(options);
+
+		assert.deepEqual(shown, [expected]);
+	}
 });

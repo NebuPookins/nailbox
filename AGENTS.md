@@ -10,4 +10,12 @@ Make sure to run all tests and make sure they past after every change.
 
 - Announcements (`messenger_shim.ts`) never auto-dismiss: they stay in the status strip/history until reload. So every `info()` handle must eventually be `update()`d to success/error (an unresolved one stays "…ing" forever), an action's `onClick` must report progress on its *own* handle so its button is replaced (otherwise Undo stays clickable and can re-run), and background/automatic work (e.g. websocket-triggered refreshes) should pass `silentUnlessFailed(messenger)` instead of announcing, or it buries the Undo of the user's last action. `appApi` methods never reject; they return a `Result`, so a handler that ignores the return value silently drops the error (this is how "Reply all" once failed with no feedback). Every `!ok` must reach the user, either on the action's own handle or via `messenger.error`.
 
+- A message that reaches the open thread viewer after the thread was opened isn't "seen" until it has been on screen (`unseenIds`, `seenOf` in `thread_view_update.ts`). Take `seen` from `seenOf`, never from all the displayed messages, and don't offer an action that buries replies without sending `seen` while one is unseen.
+
+- Downloaded thread messages (`thread_data_store.ts`) count as current when their message ids match the mailbox's, so a change that adds no message (a label, the inbox, a summary) doesn't invalidate a held copy. It is shown at once and checked in the background, and only what `updatedView` (`thread_view_update.ts`) compares reaches the screen: add any new field of `GET /api/threads/:id/messages` that the viewer shows there, or `forget()` the thread when the client changes it.
+
 - The Proactive ticket project for this repo is `nailbox`, not `railbox`.
+
+- Check UI changes that depend on timing, scrolling or requests in a real browser as well as in unit tests, but never against `main.mts`, which uses the real mail in `data/`. Use a fake server instead: `docs/learnings/browser-checks.md`.
+
+- The client validates API responses strictly (zod schemas in `src/frontend/api.ts`), so removing or renaming a field breaks tabs that are still open from before the deploy, until they are reloaded. That's acceptable here (one user), so don't add compatibility code, but say in the summary that open tabs, including the iPhone, need a reload.

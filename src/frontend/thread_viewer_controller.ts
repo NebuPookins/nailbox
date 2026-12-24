@@ -1,12 +1,10 @@
-import { humanizeDuration } from './display_format.js';
-import type { ThreadMessageDto } from '../server/types/thread.js';
+import { shownThreadOf, type ShownThread } from './thread_view_update.js';
+import type { ThreadDataStore } from './thread_data_store.js';
 import type { PersonDto } from '../shared/types/thread.js';
 import type { ThreadOpenPayload } from './thread_grouping.js';
 import type { SeenThread } from './seen_thread.js';
 import type { Result, ThreadDataResponse } from './api.js';
 import type { Messenger, MsgHandle } from './messenger_shim.js';
-
-type RenderedMessage = ThreadMessageDto & { duration: string };
 
 interface OpenThreadOptions extends Partial<ThreadOpenPayload> {
 	threadId: string;
@@ -19,11 +17,10 @@ interface OpenThreadOptions extends Partial<ThreadOpenPayload> {
 	showModal(): void;
 	getCurrentThreadId(): string | null;
 	hideLoading(): void;
-	clearThreads(): void;
-	appendDeletedMessages(payload: { num: number; threadId: string }): void;
-	appendMessage(message: RenderedMessage): void;
-	/** What the loaded thread says about the follow-up reminder and the inbox. */
-	setFollowUp(followUp: { inInbox: boolean; replyMessageIds: string[] }): void;
+	/** Displays the loaded thread. */
+	showThread(shown: ShownThread): void;
+	/** Brings the shown thread up to date with a newer download of it. */
+	applyThreadData(data: ThreadDataResponse): void;
 }
 
 interface ReplyAllOptions {
@@ -119,16 +116,29 @@ export function createBlobFromBase64Data(b64Data: string): Blob {
 export function createThreadViewerController({
 	appApi,
 	getThreadData,
+	threadData,
 	messengerGetter,
 	threadActionController,
 }: {
 	appApi: AppApi;
 	getThreadData(threadId: string, messenger: MsgHandle): Promise<Result<ThreadDataResponse>>;
+	threadData: Pick<ThreadDataStore, 'held' | 'refresh' | 'watch' | 'unwatch'>;
 	messengerGetter(): Messenger;
 	threadActionController: ThreadActionController;
 }) {
 	// Guards against a double-click sending the same reply twice.
 	let replyInFlight = false;
+	// So that an earlier opening, even of the same thread, can't redraw a later one.
+	let openCount = 0;
+
+	/** Keeps the shown thread up to date until the next opening, which unwatches it. */
+	function follow(options: OpenThreadOptions, data: ThreadDataResponse): void {
+		threadData.watch(options.threadId, data.messages.map((message) => message.messageId), function(fresh) {
+			if (options.getCurrentThreadId() === options.threadId) {
+				options.applyThreadData(fresh);
+			}
+		});
+	}
 
 	async function sendReply(options: ReplyAllOptions): Promise<Result<{ messageId: string }>> {
 		var threadId = options.threadId;
@@ -219,12 +229,28 @@ export function createThreadViewerController({
 	return {
 		async openThread(options: OpenThreadOptions) {
 			var threadId = options.threadId;
-			var actionMessenger = messengerGetter().info('Downloading thread data for ' + threadId + '...');
+			const openNumber = ++openCount;
+			threadData.unwatch();
 			options.setThreadId(threadId);
 			options.setTitle(options.subject || '');
 			options.setSenders(options.senders || []);
 			options.setReceivers(options.receivers || []);
 			options.setThreadsLoadingText(options.snippet || '');
+			const held = threadData.held(threadId);
+			if (held !== null) {
+				try {
+					// The row reflects the user's own pending changes, which the copy may predate.
+					options.showThread({ ...shownThreadOf(held), inInbox: options.inInbox ?? held.inInbox });
+					options.showModal();
+					follow(options, held);
+					threadData.refresh(threadId);
+				} catch (error) {
+					console.error('Failed to show a downloaded thread', { threadId }, error);
+					showError(error);
+				}
+				return;
+			}
+			var actionMessenger = messengerGetter().info('Downloading thread data for ' + threadId + '...');
 			options.showLoading();
 			options.showModal();
 			function failDownload(error: unknown): void {
@@ -238,30 +264,13 @@ export function createThreadViewerController({
 					failDownload(threadDataResult.error);
 					return;
 				}
-				var threadData = threadDataResult.value;
-				if (options.getCurrentThreadId() !== threadId) {
+				if (options.getCurrentThreadId() !== threadId || openNumber !== openCount) {
 					actionMessenger.update({ type: 'success', message: 'Downloaded thread data for ' + threadId + ' (another thread is now open).' });
 					return;
 				}
 				options.hideLoading();
-				options.clearThreads();
-				options.setFollowUp({ inInbox: threadData.inInbox, replyMessageIds: threadData.replyMessageIds });
-				var nonDeletedMessages = threadData.messages.filter(function(message) {
-					return !message.deleted;
-				});
-				if (threadData.messages.length > nonDeletedMessages.length) {
-					options.appendDeletedMessages({
-						num: threadData.messages.length - nonDeletedMessages.length,
-						threadId: threadId
-					});
-				}
-				nonDeletedMessages.forEach(function(message) {
-					var renderedMessage: RenderedMessage = {
-						...message,
-						duration: humanizeDuration(message.timeToReadSeconds ?? 0),
-					};
-					options.appendMessage(renderedMessage);
-				});
+				options.showThread(shownThreadOf(threadDataResult.value));
+				follow(options, threadDataResult.value);
 				actionMessenger.update({ type: 'success', message: 'Successfully downloaded thread data for ' + threadId + '.' });
 			} catch (error) {
 				failDownload(error);

@@ -488,7 +488,7 @@ test('"Not a real reply" Undo makes the same messages count again', async () => 
 		async markNotARealReply() { return { ok: true, value: { messageIds: ['r1', 'r2'] } }; },
 		async unmarkNotARealReply(threadId, messageIds) { undone.push([threadId, messageIds]); return { ok: true, value: null }; },
 	};
-	const controller = createThreadActionController({ appApi, messengerGetter, threadList });
+	const controller = createThreadActionController({ appApi, messengerGetter, threadList, forgetThreadData: () => {} });
 
 	await controller.markNotARealReply('abc123');
 	await events.findLast((event) => event.action).action.onClick();
@@ -697,4 +697,36 @@ test('a failed ungroup keeps the bundle and reports it on its own announcement',
 	assert.deepEqual(shown(), ALL_ROWS);
 	assert.deepEqual(refetches, []);
 	assert.deepEqual(stripActions(events).at(-1), { type: 'error', message: 'Failed to ungroup bundle.' });
+});
+
+test('the thread\'s downloaded copy is dropped once a reply is marked not real, and once that is undone', async () => {
+	const { events, messengerGetter } = createMessengerGetter();
+	const { threadList } = createThreadList();
+	const forgotten = [];
+	const appApi = {
+		async markNotARealReply() { return { ok: true, value: { messageIds: ['r1'] } }; },
+		async unmarkNotARealReply() { return OK; },
+	};
+	const controller = createThreadActionController({
+		appApi, messengerGetter, threadList, forgetThreadData: (threadId) => forgotten.push(threadId),
+	});
+
+	await controller.markNotARealReply('abc123');
+	assert.deepEqual(forgotten, ['abc123']);
+	await undoOf(events).onClick();
+
+	assert.deepEqual(forgotten, ['abc123', 'abc123']);
+});
+
+test('the downloaded copy is kept when marking a reply as not real fails', async () => {
+	const { messengerGetter } = createMessengerGetter();
+	const { threadList } = createThreadList();
+	const appApi = { async markNotARealReply() { return failure('nope'); } };
+	const controller = createThreadActionController({
+		appApi, messengerGetter, threadList, forgetThreadData: () => assert.fail('nothing changed'),
+	});
+
+	const result = await controller.markNotARealReply('abc123');
+
+	assert.equal(result.ok, false);
 });

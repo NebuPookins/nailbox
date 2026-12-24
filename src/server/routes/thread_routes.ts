@@ -13,7 +13,7 @@ import {
 	normalizeTrustedImageSenderDto,
 } from '../validation/contracts.js';
 import {summarizeWithAnthropic, SummaryProviderError} from '../services/anthropic_summary_service.js';
-import type {ThreadMessageDto} from '../types/thread.js';
+import type {ListedThreadMessageDto, ThreadMessageDto} from '../types/thread.js';
 import type {PersonDto} from '../../shared/types/thread.js';
 
 /**
@@ -226,7 +226,7 @@ export default function registerThreadRoutes(app: Application, dependencies: any
 		const threadId = req.params[0];
 		try {
 			const result = await threadService.getThreadMessages(threadId);
-			const messages = await Promise.all((result.data.messages as ThreadMessageDto[]).map(async (message) => {
+			const messages = await Promise.all(result.data.messages.map(async (message: ListedThreadMessageDto) => {
 				const summary = summaryRepository ? await summaryRepository.readSummary(message.messageId) : null;
 				return summary ? {...message, summary} : message;
 			}));

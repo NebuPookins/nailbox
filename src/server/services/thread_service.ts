@@ -26,7 +26,7 @@ import {
 	normalizeThreadSummaryFields,
 	validateThreadPayload,
 } from '../validation/contracts.js';
-import type {PersistedMessage, PersistedThread, ThreadMessageDto} from '../types/thread.js';
+import type {ListedThreadMessageDto, PersistedMessage, PersistedThread, ThreadMessageDto} from '../types/thread.js';
 import type {BundleDto} from '../../shared/types/bundle.js';
 import type {ReadonlyGroupingRulesConfig} from '../../shared/types/grouping_rules.js';
 import type {ThreadSummaryDto, ThreadSummaryFields} from '../../shared/types/thread.js';
@@ -212,13 +212,13 @@ export function createThreadService(dependencies: {
 			.map(({threadId}) => threadId);
 	}
 
-	async function getThreadMessages(threadId: string): Promise<{thread: any; data: {messages: ThreadMessageDto[]; inInbox: boolean; replyMessageIds: string[]}}> {
+	async function getThreadMessages(threadId: string): Promise<{thread: any; data: {messages: ListedThreadMessageDto[]; inInbox: boolean; replyMessageIds: string[]}}> {
 		const thread = await repository.readThread(threadId);
 		const messages = thread.messages();
 		return {
 			thread,
 			data: {
-				messages: messages.map(loadRelevantDataFromMessage),
+				messages: messages.map((message: unknown) => withoutOriginalBody(loadRelevantDataFromMessage(message))),
 				inInbox: thread.labelIds().includes('INBOX'),
 				replyMessageIds: replyMessageIds(threadId, followUpFactsOf(messages), followUps.read()),
 			},
@@ -249,6 +249,10 @@ export function createThreadService(dependencies: {
 		loadRelevantDataFromMessage,
 		saveThreadPayload,
 	};
+}
+
+function withoutOriginalBody({body: {html, plainText}, ...message}: ThreadMessageDto): ListedThreadMessageDto {
+	return {...message, body: {html, plainText}};
 }
 
 /** `htmlBody` saves re-deriving the message's best body when the caller already has it. */
