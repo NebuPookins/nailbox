@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createAppApi } from '../src/frontend/api.js';
+import { UNMONITORED } from './support/unmonitored.js';
 import { seenInViewer } from '../src/frontend/seen_thread.js';
 import { seenOf, shownThreadOf, updatedView } from '../src/frontend/thread_view_update.js';
 import { message, threadData } from './support/thread_data_fixtures.js';
@@ -39,14 +40,14 @@ function client(t, respond = () => ({ status: 200, body: {} }), facts = FACTS) {
 			return { update: (update) => announcements.push(update) };
 		},
 	});
-	const appApi = createAppApi();
+	const appApi = createAppApi(UNMONITORED);
 	return {
 		requests,
 		announcements,
 		threadList,
 		appApi,
 		messengerGetter,
-		controller: createThreadActionController({ appApi, messengerGetter, threadList }),
+		controller: createThreadActionController({ appApi, messengerGetter, threadList, isOffline: () => false, refuseWhileOffline: () => false }),
 		shown: () => [...new Set(rowIds(mailboxView(threadList.mailbox(), NOW, 10)))].toSorted(),
 		last: () => announcements.at(-1),
 	};
@@ -90,6 +91,8 @@ test('the viewer sends the messages it displayed, even if the mailbox has newer 
 		getThreadData: async () => { throw new Error('unused'); },
 		messengerGetter: app.messengerGetter,
 		threadActionController: app.controller,
+		isOffline: () => false,
+		refuseWhileOffline: () => false,
 	});
 
 	await viewer.archiveCurrentThread({ threadId: 'a', seen: seenInViewer([{ messageId: 'm1', date: NOW - HOUR }]), hideModal() {} });
@@ -104,6 +107,8 @@ test('the viewer stays open, and nothing is sent, before it shows a message', as
 		getThreadData: async () => { throw new Error('unused'); },
 		messengerGetter: app.messengerGetter,
 		threadActionController: app.controller,
+		isOffline: () => false,
+		refuseWhileOffline: () => false,
 	});
 	let closed = false;
 
@@ -225,6 +230,8 @@ test('an action before an arrival has been on screen sends only what was seen', 
 		getThreadData: async () => { throw new Error('unused'); },
 		messengerGetter: app.messengerGetter,
 		threadActionController: app.controller,
+		isOffline: () => false,
+		refuseWhileOffline: () => false,
 	});
 	const download = (...messages) => threadData([], { messages });
 	const first = message('m1', { date: NOW - HOUR });

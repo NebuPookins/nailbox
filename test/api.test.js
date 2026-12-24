@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createAppApi } from '../src/frontend/api.js';
+import { UNMONITORED } from './support/unmonitored.js';
 
 test('api methods return a failed Result instead of rejecting when the request cannot reach the server', async (t) => {
 	t.mock.method(globalThis, 'fetch', async () => {
@@ -9,7 +10,7 @@ test('api methods return a failed Result instead of rejecting when the request c
 	});
 	t.mock.method(console, 'error', () => {});
 
-	const result = await createAppApi().sendMessage({ threadId: 'thread-1', raw: 'raw-message' });
+	const result = await createAppApi(UNMONITORED).sendMessage({ threadId: 'thread-1', raw: 'raw-message' });
 
 	assert.equal(result.ok, false);
 	assert.equal(result.error.message, 'Failed to fetch');
@@ -32,14 +33,14 @@ test('loadMailbox returns the mailbox the server sent', async (t) => {
 	};
 	respondWith(t, mailbox);
 
-	assert.deepEqual(await createAppApi().loadMailbox(), { ok: true, value: mailbox });
+	assert.deepEqual(await createAppApi(UNMONITORED).loadMailbox(), { ok: true, value: mailbox });
 });
 
 test('loadMailbox fails on a response that is not a mailbox', async (t) => {
 	t.mock.method(console, 'error', () => {});
 	respondWith(t, { threads: [{ threadId: 'a' }] });
 
-	assert.equal((await createAppApi().loadMailbox()).ok, false);
+	assert.equal((await createAppApi(UNMONITORED).loadMailbox()).ok, false);
 });
 
 const THREAD = {
@@ -78,7 +79,7 @@ test('getThreadData tells of progress as the response arrives', async (t) => {
 	respondWithStream(t, chunks);
 	let progress = 0;
 
-	const result = await createAppApi().getThreadData('a', { onProgress: () => { progress++; } });
+	const result = await createAppApi(UNMONITORED).getThreadData('a', { onProgress: () => { progress++; } });
 
 	assert.deepEqual(result, { ok: true, value: THREAD });
 	// Once for the headers and once per chunk.
@@ -88,7 +89,7 @@ test('getThreadData tells of progress as the response arrives', async (t) => {
 test('getThreadData reports the server\'s error while telling of progress', async (t) => {
 	respondWithStream(t, chunked({ message: 'No such thread' }), { status: 404 });
 
-	const result = await createAppApi().getThreadData('a', { onProgress: () => {} });
+	const result = await createAppApi(UNMONITORED).getThreadData('a', { onProgress: () => {} });
 
 	assert.equal(result.ok, false);
 	assert.equal(result.error.message, 'No such thread');
@@ -98,7 +99,7 @@ test('getThreadData reports the server\'s error while telling of progress', asyn
 test('getThreadData fails when the response breaks off', async (t) => {
 	respondWithStream(t, chunked(THREAD).slice(0, 2), { failure: new TypeError('network lost') });
 
-	const result = await createAppApi().getThreadData('a', { onProgress: () => {} });
+	const result = await createAppApi(UNMONITORED).getThreadData('a', { onProgress: () => {} });
 
 	assert.equal(result.ok, false);
 	assert.equal(result.error.message, 'network lost');
@@ -107,7 +108,23 @@ test('getThreadData fails when the response breaks off', async (t) => {
 test('getThreadData fails on a response without a body', async (t) => {
 	t.mock.method(globalThis, 'fetch', async () => new Response(null, { headers: { 'content-type': 'application/json' } }));
 
-	const result = await createAppApi().getThreadData('a', { onProgress: () => {} });
+	const result = await createAppApi(UNMONITORED).getThreadData('a', { onProgress: () => {} });
 
 	assert.equal(result.ok, false);
+});
+
+test('a mailbox request its caller aborts does not count as Nailbox being unreachable', async (t) => {
+	t.mock.method(console, 'error', () => {});
+	const abort = new AbortController();
+	t.mock.method(globalThis, 'fetch', async (url, { signal }) => new Promise((resolve, reject) => {
+		signal.addEventListener('abort', () => reject(signal.reason));
+	}));
+	const reports = [];
+	const api = createAppApi({ isOffline: () => false, report: (outcome) => reports.push(outcome) });
+
+	const pending = api.loadMailbox({ signal: abort.signal });
+	abort.abort();
+
+	assert.equal((await pending).ok, false);
+	assert.deepEqual(reports, []);
 });

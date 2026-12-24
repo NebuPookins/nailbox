@@ -563,9 +563,10 @@ interface ThreadListAppProps {
 	onOpenLabelPickerForBundle: (payload: BundleLaterPickerPayload) => void;
 	onUngroup: (bundleId: string) => void;
 	onDebugGrouping: (item: ThreadRowItem) => void;
+	refuseWhileOffline: () => boolean;
 }
 
-function ThreadListApp({ groups, labels, pendingStarThreadIds, removingThreadIds, removingBundleIds, onAddSenderRule, onArchive, onDelete, onMarkSpam, onNoReplyNeeded, onOpenLaterPicker, onOpenLabelPicker, onOpenThread, onSetStarred, onCreateBundle, onEditBundle, onArchiveBundle, onOpenLaterPickerForBundle, onOpenLabelPickerForBundle, onUngroup, onDebugGrouping }: ThreadListAppProps) {
+function ThreadListApp({ groups, labels, pendingStarThreadIds, removingThreadIds, removingBundleIds, onAddSenderRule, onArchive, onDelete, onMarkSpam, onNoReplyNeeded, onOpenLaterPicker, onOpenLabelPicker, onOpenThread, onSetStarred, onCreateBundle, onEditBundle, onArchiveBundle, onOpenLaterPickerForBundle, onOpenLabelPickerForBundle, onUngroup, onDebugGrouping, refuseWhileOffline }: ThreadListAppProps) {
 	const [selectionMode, setSelectionMode] = useState(false);
 	const [selectedThreadIds, setSelectedThreadIds] = useState<Set<string>>(new Set());
 	const [selectedMergeBundleIds, setSelectedMergeBundleIds] = useState<Set<string>>(new Set());
@@ -601,6 +602,10 @@ function ThreadListApp({ groups, labels, pendingStarThreadIds, removingThreadIds
 	}
 
 	function handleBundle() {
+		// Before the selection is dropped, so that it is still there to retry.
+		if (refuseWhileOffline()) {
+			return;
+		}
 		const threadIds = Array.from(selectedThreadIds);
 		const mergeBundleIds = Array.from(selectedMergeBundleIds);
 		setSelectionMode(false);
@@ -830,9 +835,11 @@ interface MountThreadListIslandDeps {
 	onOpenLabelPickerForBundle: (payload: BundleLaterPickerPayload) => void;
 	onUngroup: (bundleId: string) => void;
 	onDebugGrouping: (item: ThreadRowItem) => void;
+	/** Says so and returns true if nothing can be changed for being offline. */
+	refuseWhileOffline: () => boolean;
 }
 
-export function mountThreadListIsland({ container, onAddSenderRule, onArchive, onDelete, onMarkSpam, onNoReplyNeeded, onOpenLaterPicker, onOpenLabelPicker, onOpenThread, onSetStarred, onCreateBundle, onEditBundle, onArchiveBundle, onOpenLaterPickerForBundle, onOpenLabelPickerForBundle, onUngroup, onDebugGrouping }: MountThreadListIslandDeps) {
+export function mountThreadListIsland({ container, onAddSenderRule, onArchive, onDelete, onMarkSpam, onNoReplyNeeded, onOpenLaterPicker, onOpenLabelPicker, onOpenThread, onSetStarred, onCreateBundle, onEditBundle, onArchiveBundle, onOpenLaterPickerForBundle, onOpenLabelPickerForBundle, onUngroup, onDebugGrouping, refuseWhileOffline }: MountThreadListIslandDeps) {
 	const root = createRoot(container);
 	let latestGroups: readonly ThreadGroupDto[] = [];
 	/** Rows that left the latest groups and are still animating out, by animatingRowKey. */
@@ -865,6 +872,7 @@ export function mountThreadListIsland({ container, onAddSenderRule, onArchive, o
 				onOpenLabelPickerForBundle={onOpenLabelPickerForBundle}
 				onUngroup={onUngroup}
 				onDebugGrouping={onDebugGrouping}
+				refuseWhileOffline={refuseWhileOffline}
 			/>
 		);
 	}

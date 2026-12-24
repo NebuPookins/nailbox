@@ -84,15 +84,19 @@ export interface ThreadListView {
 	readonly listedThreadIds: ReadonlySet<string>;
 }
 
-/** The grouped thread list as of `now`, with at most maxItemsPerGroup rows in each group. */
-export function threadListViewOf(mailbox: Mailbox, now: number, maxItemsPerGroup: number): ThreadListView {
+/**
+ * The grouped thread list as of `now`, with at most maxItemsPerGroup rows in
+ * each group. The "when I have time" threads are in the shuffle of the hour of
+ * shuffledAt.
+ */
+export function threadListViewOf(mailbox: Mailbox, now: number, maxItemsPerGroup: number, shuffledAt: number = now): ThreadListView {
 	const hideUntilFor = hideUntilLookup(mailbox.hideUntils);
 	const threads = listedThreads(mailbox.threads, hideUntilFor, now);
 	const groups = groupThreads(
 		threads,
 		mailbox.bundles,
 		mailbox.groupingRules,
-		hideUntilComparator(hideUntilFor, now),
+		hideUntilComparator(hideUntilFor, shuffledAt),
 		maxItemsPerGroup,
 	);
 	return {groups, listedThreadIds: new Set(threads.map((thread) => thread.threadId))};

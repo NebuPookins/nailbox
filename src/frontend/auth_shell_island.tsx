@@ -1,7 +1,7 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 
-type AuthStateType = 'idle' | 'setup-needed' | 'disconnected' | 'connected-loading' | 'empty' | 'error';
+type AuthStateType = 'idle' | 'unreachable' | 'setup-needed' | 'disconnected' | 'connected-loading' | 'empty' | 'error';
 
 interface AuthState {
 	type: AuthStateType;
@@ -16,6 +16,14 @@ interface StatusBannerProps {
 function StatusBanner({ state }: StatusBannerProps) {
 	if (state.type === 'idle') {
 		return null;
+	}
+	if (state.type === 'unreachable') {
+		return (
+			<div className="jumbotron">
+				<h1>Can&rsquo;t reach Nailbox</h1>
+				<p>Check your connection and that Tailscale is on. Your mail loads by itself once Nailbox answers.</p>
+			</div>
+		);
 	}
 	if (state.type === 'setup-needed') {
 		return (
@@ -72,7 +80,7 @@ interface AuthControlsProps {
 }
 
 function AuthControls({ state, onDisconnect, onRefreshNow }: AuthControlsProps) {
-	if (state.type === 'setup-needed') {
+	if (state.type === 'setup-needed' || state.type === 'unreachable') {
 		return null;
 	}
 	if (state.type === 'disconnected') {
@@ -129,7 +137,19 @@ export function mountAuthShellIsland({ statusContainer, authControlsContainer, o
 
 	renderAll();
 
+	/** Shows the list, or that there is no mail, whatever was shown before. */
+	function setThreadListState(isEmpty: boolean): void {
+		state.type = isEmpty ? 'empty' : 'idle';
+		renderAll();
+	}
+
 	return {
+		setUnreachable() {
+			state.type = 'unreachable';
+			state.message = null;
+			state.emailAddress = null;
+			renderAll();
+		},
 		setSetupNeeded(message?: string | null) {
 			state.type = 'setup-needed';
 			state.message = message || null;
@@ -148,21 +168,13 @@ export function mountAuthShellIsland({ statusContainer, authControlsContainer, o
 			state.emailAddress = emailAddress || null;
 			renderAll();
 		},
-		setIdle() {
-			state.type = 'idle';
-			renderAll();
-		},
-		setEmpty() {
-			state.type = 'empty';
-			renderAll();
-		},
+		setThreadListState,
 		/** Switches between the idle and empty states; leaves any other state (e.g. an error) alone. */
 		showThreadListState(isEmpty: boolean) {
 			if (state.type !== 'idle' && state.type !== 'empty') {
 				return;
 			}
-			state.type = isEmpty ? 'empty' : 'idle';
-			renderAll();
+			setThreadListState(isEmpty);
 		},
 		setError() {
 			state.type = 'error';

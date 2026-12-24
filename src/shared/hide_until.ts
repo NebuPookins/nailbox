@@ -213,7 +213,7 @@ const SECTION_ORDER: Record<HideUntil['type'], number> = {
  */
 export function hideUntilComparator(
 	hideUntilFor: (thread: ThreadKey) => HideUntil,
-	now: number,
+	shuffledAt: number,
 ): (a: ThreadSortInfo, b: ThreadSortInfo) => number {
 	// A thread updated since it was hidden, whichever way, is back among new
 	// threads, so it sorts as if never hidden.
@@ -221,7 +221,7 @@ export function hideUntilComparator(
 		const hideUntil = hideUntilFor(thread);
 		return isUpdatedSince(hideUntil, thread) ? NEVER_HIDDEN : hideUntil;
 	};
-	const compareShuffled = shuffledComparator(now);
+	const compareShuffled = shuffledComparator(shuffledAt);
 
 	return (a, b) => {
 		const hideA = sortingHideUntilFor(a);

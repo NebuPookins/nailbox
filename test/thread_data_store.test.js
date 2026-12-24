@@ -541,6 +541,7 @@ test('the open thread is retried after its backoff even when it is not a listed 
 	const { store, answer, advance, requested } = downloadHarness({ a: ['a1', 'a2'] });
 	const heard = [];
 	store.watch('a', ['a1'], (data) => heard.push(data));
+	await advance(0);
 	await answer('a', failed(500));
 
 	await advance(4_999);

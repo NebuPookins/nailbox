@@ -8,6 +8,7 @@ Never use `main.mts` for this: it reads and writes the real mail in `data/`, who
 - Keep a made-up mailbox in memory. Answer `GET /api/mailbox` with `mailboxWindow` (`src/shared/mailbox.ts`) and change it with `applyAction` (`src/shared/mailbox_actions.ts`), so that it behaves like the real server.
 - Broadcast changes with `createThreadUpdatesNotifier` (`src/server/services/thread_updates_notifier.ts`), passing it the HTTP server's `upgrade` events.
 - Decide whether to refuse an action (409) from the `seenMessageIds` the client sent, as the real server does.
+- Serve `/service-worker.js` too (the manifest's `service_worker.ts`), or the page won't load offline.
 - Log every request, and answer unknown ones with a logged 404, so that missing routes are noticed.
 
 **Browser**
@@ -18,5 +19,7 @@ Never use `main.mts` for this: it reads and writes the real mail in `data/`, who
 **Worth simulating**
 
 - Slow, failing, stalled (never answered) and trickling responses. Chrome holds back a second GET for the same URL while the first is running, unless it is sent with `no-store`; unit tests with a fake fetch can't show this.
+- Being offline, in two ways: kill the server (requests fail at once) and freeze it with `SIGSTOP` (requests hang, like Tailscale being off). They take different paths: only the frozen one waits for the 2-second page limit and the 8-second status check.
+- Storage that hangs: replace `IDBFactory.prototype.open` with a function that never answers, before the page loads. Check what is really on the device by counting the records in IndexedDB, not by what the page says.
 - A reply arriving while its thread is open, with a draft in progress and the thread scrolled part-way.
 - A phone-sized window (`--window-size=500,850`). This doesn't show how Safari on the iPhone behaves, e.g. scroll anchoring or the on-screen keyboard, so say that it is untested.

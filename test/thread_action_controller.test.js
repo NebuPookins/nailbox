@@ -95,6 +95,8 @@ test('deleteThread confirms the thread removal after the API call succeeds', asy
 		},
 	};
 	const controller = createThreadActionController({
+		isOffline: () => false,
+		refuseWhileOffline: () => false,
 		threadList,
 		appApi,
 		messengerGetter,
@@ -116,6 +118,8 @@ test('archiveThread reports a missing thread id without calling the API', async 
 	const { events, messengerGetter } = createMessengerGetter();
 	let archiveCalled = false;
 	const controller = createThreadActionController({
+		isOffline: () => false,
+		refuseWhileOffline: () => false,
 		threadList,
 		appApi: {
 			async archiveThread() {
@@ -149,6 +153,8 @@ test('moveThreadToLabel updates Gmail then removes the thread from the current l
 		},
 	};
 	const controller = createThreadActionController({
+		isOffline: () => false,
+		refuseWhileOffline: () => false,
 		threadList,
 		appApi,
 		messengerGetter,
@@ -172,7 +178,7 @@ test('moveThreadToLabel Undo removes exactly the labels the move reported adding
 		async moveThreadToLabel() { return { ok: true, value: { addedLabelIds: ['Label_2'] } }; },
 		async unmoveThread(threadId, move) { undone.push([threadId, move]); return { ok: true, value: null }; },
 	};
-	const controller = createThreadActionController({ appApi, messengerGetter, threadList });
+	const controller = createThreadActionController({ isOffline: () => false, refuseWhileOffline: () => false, appApi, messengerGetter, threadList });
 
 	await controller.moveThreadToLabel('abc123', 'Label_2', controller.seenInList('abc123'));
 	await events.findLast((event) => event.action).action.onClick();
@@ -185,6 +191,8 @@ test('openLabelPicker stores thread context before showing the modal', () => {
 	const { threadList } = createThreadList();
 	const calls = [];
 	const controller = createThreadActionController({
+		isOffline: () => false,
+		refuseWhileOffline: () => false,
 		threadList,
 		appApi: {},
 		messengerGetter: createMessengerGetter().messengerGetter,
@@ -222,6 +230,8 @@ test('markThreadAsSpam confirms the thread removal after the API call succeeds',
 		},
 	};
 	const controller = createThreadActionController({
+		isOffline: () => false,
+		refuseWhileOffline: () => false,
 		threadList,
 		appApi,
 		messengerGetter,
@@ -243,6 +253,8 @@ test('markThreadAsSpam reports a missing thread id without calling the API', asy
 	const { events, messengerGetter } = createMessengerGetter();
 	let markSpamCalled = false;
 	const controller = createThreadActionController({
+		isOffline: () => false,
+		refuseWhileOffline: () => false,
 		threadList,
 		appApi: {
 			async markThreadAsSpam() {
@@ -266,6 +278,8 @@ test('markThreadAsSpam keeps the thread in the UI and reports the error when the
 	const { threadList, shown } = createThreadList();
 	const { events, messengerGetter } = createMessengerGetter();
 	const controller = createThreadActionController({
+		isOffline: () => false,
+		refuseWhileOffline: () => false,
 		threadList,
 		appApi: {
 			async markThreadAsSpam() {
@@ -289,6 +303,8 @@ test('archiveThread keeps the thread in the UI and reports the error when the AP
 	const { threadList, shown } = createThreadList();
 	const { events, messengerGetter } = createMessengerGetter();
 	const controller = createThreadActionController({
+		isOffline: () => false,
+		refuseWhileOffline: () => false,
 		threadList,
 		appApi: {
 			async archiveThread() {
@@ -312,6 +328,8 @@ test('deleteThread falls back to a generic message when the error carries none',
 	const { threadList } = createThreadList();
 	const { events, messengerGetter } = createMessengerGetter();
 	const controller = createThreadActionController({
+		isOffline: () => false,
+		refuseWhileOffline: () => false,
 		threadList,
 		appApi: {
 			async deleteThread() {
@@ -334,6 +352,8 @@ test('archiveBundle keeps the bundle in the UI and reports the error when the AP
 	const { threadList, shown } = createThreadList();
 	const { events, messengerGetter } = createMessengerGetter();
 	const controller = createThreadActionController({
+		isOffline: () => false,
+		refuseWhileOffline: () => false,
 		threadList,
 		appApi: {
 			async archiveBundle() {
@@ -357,6 +377,8 @@ test('markThreadAsSpam reports a rejected request on the original messenger and 
 	const { threadList, shown } = createThreadList();
 	const { events, messengerGetter } = createMessengerGetter();
 	const controller = createThreadActionController({
+		isOffline: () => false,
+		refuseWhileOffline: () => false,
 		threadList,
 		appApi: {
 			async markThreadAsSpam() {
@@ -380,6 +402,8 @@ test('archiveBundle reports a rejected request on the original messenger and kee
 	const { threadList, shown } = createThreadList();
 	const { events, messengerGetter } = createMessengerGetter();
 	const controller = createThreadActionController({
+		isOffline: () => false,
+		refuseWhileOffline: () => false,
 		threadList,
 		appApi: {
 			async archiveBundle() {
@@ -403,6 +427,8 @@ test('archiveThread describes a rejection that is not an Error', async () => {
 	const { threadList } = createThreadList();
 	const { events, messengerGetter } = createMessengerGetter();
 	const controller = createThreadActionController({
+		isOffline: () => false,
+		refuseWhileOffline: () => false,
 		threadList,
 		appApi: {
 			async archiveThread() {
@@ -438,6 +464,8 @@ test('clicking the Undo of an archived bundle replaces that announcement\'s acti
 		},
 	});
 	const controller = createThreadActionController({
+		isOffline: () => false,
+		refuseWhileOffline: () => false,
 		threadList,
 		appApi: {
 			async archiveBundle() { return { ok: true, value: { threadIds: ['t1', 't2'], skippedThreadIds: [], failedThreadIds: [] } }; },
@@ -465,7 +493,7 @@ test('"No reply needed" removes the row only for a thread outside the inbox, and
 		async markNoReplyNeeded(threadId) { calls.push(['mark', threadId]); return { ok: true, value: null }; },
 		async unmarkNoReplyNeeded(threadId) { calls.push(['unmark', threadId]); return { ok: true, value: null }; },
 	};
-	const controller = createThreadActionController({ appApi, messengerGetter, threadList });
+	const controller = createThreadActionController({ isOffline: () => false, refuseWhileOffline: () => false, appApi, messengerGetter, threadList });
 
 	await controller.markNoReplyNeeded({ threadId: 'inbox1' });
 	// Still in the inbox, so only no longer awaiting a reply.
@@ -488,7 +516,7 @@ test('"Not a real reply" Undo makes the same messages count again', async () => 
 		async markNotARealReply() { return { ok: true, value: { messageIds: ['r1', 'r2'] } }; },
 		async unmarkNotARealReply(threadId, messageIds) { undone.push([threadId, messageIds]); return { ok: true, value: null }; },
 	};
-	const controller = createThreadActionController({ appApi, messengerGetter, threadList, forgetThreadData: () => {} });
+	const controller = createThreadActionController({ isOffline: () => false, refuseWhileOffline: () => false, appApi, messengerGetter, threadList, forgetThreadData: () => {} });
 
 	await controller.markNotARealReply('abc123');
 	await events.findLast((event) => event.action).action.onClick();
@@ -500,7 +528,7 @@ test('a failed "No reply needed" is reported on its own announcement', async () 
 	const { threadList, shown } = createThreadList();
 	const { events, messengerGetter } = createMessengerGetter();
 	const appApi = { async markNoReplyNeeded() { return { ok: false, error: new Error('This thread is not awaiting a reply.') }; } };
-	const controller = createThreadActionController({ appApi, messengerGetter, threadList });
+	const controller = createThreadActionController({ isOffline: () => false, refuseWhileOffline: () => false, appApi, messengerGetter, threadList });
 
 	const result = await controller.markNoReplyNeeded({ threadId: 'abc123' });
 
@@ -517,6 +545,8 @@ test('Undo of a deletion shows the thread at once, even after a newer mailbox dr
 	const { events, messengerGetter } = createMessengerGetter();
 	const shownDuringUndo = [];
 	const controller = createThreadActionController({
+		isOffline: () => false,
+		refuseWhileOffline: () => false,
 		threadList,
 		messengerGetter,
 		appApi: {
@@ -537,6 +567,8 @@ test('a failed Undo takes the thread out of the list again', async () => {
 	const { threadList, shown } = createThreadList();
 	const { events, messengerGetter } = createMessengerGetter();
 	const controller = createThreadActionController({
+		isOffline: () => false,
+		refuseWhileOffline: () => false,
 		threadList,
 		messengerGetter,
 		appApi: {
@@ -556,6 +588,8 @@ test('a bundle Undo that fails part way keeps only the threads it restored', asy
 	const { threadList, shown } = createThreadList();
 	const { events, messengerGetter } = createMessengerGetter();
 	const controller = createThreadActionController({
+		isOffline: () => false,
+		refuseWhileOffline: () => false,
 		threadList,
 		messengerGetter,
 		appApi: {
@@ -579,6 +613,8 @@ function createController(appApi) {
 	const { events, messengerGetter } = createMessengerGetter();
 	const refetches = [];
 	const controller = createThreadActionController({
+		isOffline: () => false,
+		refuseWhileOffline: () => false,
 		appApi,
 		messengerGetter,
 		threadList: list.threadList,
@@ -708,6 +744,8 @@ test('the thread\'s downloaded copy is dropped once a reply is marked not real, 
 		async unmarkNotARealReply() { return OK; },
 	};
 	const controller = createThreadActionController({
+		isOffline: () => false,
+		refuseWhileOffline: () => false,
 		appApi, messengerGetter, threadList, forgetThreadData: (threadId) => forgotten.push(threadId),
 	});
 
@@ -723,6 +761,8 @@ test('the downloaded copy is kept when marking a reply as not real fails', async
 	const { threadList } = createThreadList();
 	const appApi = { async markNotARealReply() { return failure('nope'); } };
 	const controller = createThreadActionController({
+		isOffline: () => false,
+		refuseWhileOffline: () => false,
 		appApi, messengerGetter, threadList, forgetThreadData: () => assert.fail('nothing changed'),
 	});
 

@@ -36,7 +36,7 @@ function createMessengerGetter() {
 	};
 }
 
-const NOTHING_DOWNLOADED = { held: () => null, refresh() {}, watch() {}, unwatch() {} };
+const NOTHING_DOWNLOADED = { held: () => null, readSaved: async () => null, refresh() {}, watch() {}, unwatch() {} };
 
 const READ = message('msg-1', { timeToReadSeconds: 90 });
 const DOWNLOADED = threadData([], {
@@ -62,6 +62,8 @@ function createController(overrides = {}) {
 		getThreadData: overrides.getThreadData || (async () => ({ ok: true, value: DOWNLOADED })),
 		messengerGetter,
 		threadData: overrides.threadData || NOTHING_DOWNLOADED,
+		isOffline: () => false,
+		refuseWhileOffline: () => false,
 		threadActionController: overrides.threadActionController || {
 			async archiveThread(threadId) {
 				return { ok: Boolean(threadId) };
@@ -380,9 +382,15 @@ test('openThread resolves the download announcement to an error when rendering t
 });
 
 test('openThread resolves the announcement when another thread was opened meanwhile', async () => {
-	const { controller, events } = createController();
+	let currentThreadId = 'thread-1';
+	const { controller, events } = createController({
+		async getThreadData() {
+			currentThreadId = 'thread-2';
+			return { ok: true, value: DOWNLOADED };
+		},
+	});
 
-	await controller.openThread(openOptions({ getCurrentThreadId() { return 'thread-2'; } }));
+	await controller.openThread(openOptions({ getCurrentThreadId() { return currentThreadId; } }));
 
 	assert.equal(events.length, 2);
 	assert.equal(events[0].type, 'info');

@@ -14,12 +14,16 @@ import {
 	initialThreadListState,
 	pendingStarThreadIds,
 	snapshotDiscarded,
+	SAVED_ITEMS_PER_GROUP,
 	snapshotReceived,
 	snapshotRequested,
+	snapshotRestored,
 	threadListView,
 	type ActionToStart,
 	type Tick,
+	type ThreadListState,
 } from './thread_list_state.js';
+import { shownThreadIds } from './thread_data_state.js';
 
 /**
  * Ends started actions, all at once. succeeded is asked about each by its index
@@ -28,13 +32,23 @@ import {
  */
 export type SettleActions = (succeeded: (index: number) => boolean | undefined) => void;
 
+/** A mailbox GET that was sent. */
+export interface MailboxRequest {
+	readonly requestedAt: Tick;
+	readonly sentAt: number;
+}
+
 export interface ThreadListStore {
 	/** The mailbox as the user sees it, or null before the first one arrives. */
 	mailbox(): Mailbox | null;
 	/** Call when sending a mailbox GET, and pass the result to snapshotReceived. */
-	snapshotRequested(): Tick;
+	snapshotRequested(): MailboxRequest;
 	/** Returns what is now shown. */
-	snapshotReceived(mailbox: Mailbox, requestedAt: Tick): ThreadListView;
+	snapshotReceived(mailbox: Mailbox, request: MailboxRequest): ThreadListView;
+	/** Shows a mailbox saved earlier, unless a fetched one is already shown. */
+	snapshotRestored(mailbox: Mailbox, askedAt: number): ThreadListView;
+	/** The threads of the longer list that is saved for reading offline. Only derived again after a change. */
+	savedThreadIds(): readonly string[];
 	/** Forgets everything, without rendering. */
 	discard(): void;
 	/** Shows the actions' effects at once. Returns what ends them. */
@@ -60,11 +74,12 @@ export function createThreadListStore({ now, render }: {
 	// Only ever reassigned to the result of a thread_list_state transition.
 	let state = initialThreadListState();
 	let nextChangeNumber = 0;
-	const hourNow = function(): number { return shuffleHourOf(now()); };
-	/** When the latest mailbox was asked for, so its selection is at least this recent. */
-	let snapshotRequestedHour = hourNow();
-	let requestHour = hourNow();
-	let lastSnapshotHour = hourNow();
+	const createdHour = shuffleHourOf(now());
+	/** The shown mailbox's selection is at least this recent. */
+	const shownHour = function(): number {
+		return state.snapshot === null ? createdHour : shuffleHourOf(state.snapshot.askedAt);
+	};
+	let savedList: { readonly from: ThreadListState['snapshot']; readonly threadIds: readonly string[] } | null = null;
 
 	function renderView(animateRemovals: boolean = true): ThreadListView {
 		const view = threadListView(state, now());
@@ -103,18 +118,26 @@ export function createThreadListStore({ now, render }: {
 		snapshotRequested: function() {
 			const [requested, requestedAt] = snapshotRequested(state);
 			state = requested;
-			requestHour = hourNow();
-			return requestedAt;
+			return { requestedAt, sentAt: now() };
 		},
-		snapshotReceived: function(mailbox, requestedAt) {
-			state = snapshotReceived(state, mailbox, requestedAt);
+		snapshotReceived: function(mailbox, { requestedAt, sentAt }) {
+			const previousHour = shownHour();
+			state = snapshotReceived(state, mailbox, requestedAt, sentAt);
 			// The first mailbox of an hour holds a different selection of the
 			// reshuffled "when I have time" threads, none of which the user removed.
-			const hour = hourNow();
-			const reshuffled = hour !== lastSnapshotHour;
-			lastSnapshotHour = hour;
-			snapshotRequestedHour = requestHour;
-			return renderView(!reshuffled);
+			return renderView(shownHour() === previousHour);
+		},
+		snapshotRestored: function(mailbox, askedAt) {
+			state = snapshotRestored(state, mailbox, askedAt);
+			return renderView(false);
+		},
+		savedThreadIds: function() {
+			// Without the pending actions, so that one user action costs one
+			// derivation. Threads that are gone are left out by whoever downloads.
+			if (savedList === null || savedList.from !== state.snapshot) {
+				savedList = { from: state.snapshot, threadIds: shownThreadIds(threadListView({ ...state, pending: [] }, now(), SAVED_ITEMS_PER_GROUP)) };
+			}
+			return savedList.threadIds;
 		},
 		discard: function() {
 			state = snapshotDiscarded(state);
@@ -137,7 +160,7 @@ export function createThreadListStore({ now, render }: {
 			if (state.snapshot !== null) {
 				renderView();
 			}
-			return hourNow() !== snapshotRequestedHour;
+			return shuffleHourOf(now()) !== shownHour();
 		},
 	};
 }

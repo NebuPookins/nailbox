@@ -22,7 +22,13 @@ export function createFrontendAssetService(dependencies: {
 		return resolvedPath;
 	}
 
+	/** Where the built asset is on disk: beside the manifest. */
+	function assetFile(assetName: string): string {
+		return path.join(path.dirname(manifestPath), path.basename(assetPath(assetName)));
+	}
+
 	return {
+		assetFile,
 		assetPath,
 		readManifest,
 	};

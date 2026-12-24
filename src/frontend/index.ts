@@ -1,5 +1,5 @@
 import { createAppApi, createGroupingRulesApi } from './api.js';
-import type { AppApi, GroupingRulesApi, HideUntilValue } from './api.js';
+import type { ApiConnection, AppApi, GroupingRulesApi, HideUntilValue } from './api.js';
 import type { EmailSummaryResponse } from './api.js';
 import { mountAuthShellIsland } from './auth_shell_island.js';
 import { mountGroupingRulesIsland } from './grouping_rules_island.js';
@@ -19,25 +19,27 @@ import type { ThreadListView } from '../shared/mailbox.js';
 import type { GroupingRulesConfig } from '../shared/types/grouping_rules.js';
 import type { GroupingRulesDebugIsland } from './grouping_rules_debug_island.js';
 
-export function mountGroupingRulesSettings({ container, onSaved }: {
+export function mountGroupingRulesSettings({ container, api, onSaved }: {
 	container: Element;
+	api: GroupingRulesApi;
 	onSaved?: () => void;
 }) {
 	return mountGroupingRulesIsland({
 		container,
-		api: createGroupingRulesApi(),
+		api,
 		onSaved,
 	});
 }
 
-export function mountSenderRulePicker({ container, showModal, hideModal, onSaved }: {
+export function mountSenderRulePicker({ container, api, showModal, hideModal, onSaved }: {
 	container: Element;
+	api: GroupingRulesApi;
 	showModal: () => void;
 	hideModal: () => void;
 	onSaved: () => void;
 }): SenderRuleIsland {
 	return mountSenderRuleIsland({
-		api: createGroupingRulesApi(),
+		api,
 		container,
 		showModal,
 		hideModal,
@@ -46,8 +48,8 @@ export function mountSenderRulePicker({ container, showModal, hideModal, onSaved
 }
 
 interface FrontendApi {
-	createAppApi(): AppApi;
-	createGroupingRulesApi(): GroupingRulesApi;
+	createAppApi(connection: ApiConnection): AppApi;
+	createGroupingRulesApi(connection: ApiConnection): GroupingRulesApi;
 	mountAuthShellIsland(opts: {
 		statusContainer: Element;
 		authControlsContainer: Element;
@@ -56,11 +58,11 @@ interface FrontendApi {
 	}): {
 		setConnectedLoading(opts?: { emailAddress?: string | null }): void;
 		setDisconnected(message?: string | null): void;
-		setEmpty(): void;
 		setError(): void;
-		setIdle(): void;
+		setThreadListState(isEmpty: boolean): void;
 		showThreadListState(isEmpty: boolean): void;
 		setSetupNeeded(message?: string | null): void;
+		setUnreachable(): void;
 	};
 	mountGroupingRulesIsland(opts: {
 		api: GroupingRulesApi;
@@ -72,6 +74,7 @@ interface FrontendApi {
 	};
 	mountGroupingRulesSettings(opts: {
 		container: Element;
+		api: GroupingRulesApi;
 		onSaved?: () => void;
 	}): {
 		refresh(): void;
@@ -107,6 +110,7 @@ interface FrontendApi {
 	}): GroupingRulesDebugIsland;
 	mountSenderRulePicker(opts: {
 		container: Element;
+		api: GroupingRulesApi;
 		showModal: () => void;
 		hideModal: () => void;
 		onSaved: () => void;
@@ -129,6 +133,7 @@ interface FrontendApi {
 		onOpenThread: (payload: ThreadOpenPayload) => void;
 		onSetStarred: (payload: SetStarredPayload) => void;
 		onUngroup: (bundleId: string) => void;
+		refuseWhileOffline: () => boolean;
 	}): {
 		setView(view: ThreadListView, pendingStarThreadIds: ReadonlySet<string>, animateRemovals: boolean): void;
 		setLabels(labels: Array<{ id: string; name: string }>): void;
@@ -152,6 +157,8 @@ interface FrontendApi {
 		loadTrustedImageSenders: () => Promise<TrustedImageSenders>;
 		saveTrustedImageSender: (senderEmail: string) => Promise<void>;
 		summarizeMessage: (threadId: string, messageId: string) => Promise<EmailSummaryResponse>;
+		refuseWhileOffline: () => boolean;
+		isOffline: () => boolean;
 		reportError: (error: Error) => void;
 		showModal: () => void;
 	}): {
@@ -160,6 +167,8 @@ interface FrontendApi {
 		getSeen(): SeenThread | null;
 		isInInbox(): boolean;
 		open(threadSummary: Partial<ThreadOpenPayload>): ThreadViewerAdapter;
+		restoreSettings(saved: { senderRenderModes: SenderRenderModes | null; trustedImageSenders: TrustedImageSenders | null }): void;
+		reloadSettings(): void;
 	};
 }
 

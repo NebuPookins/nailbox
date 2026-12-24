@@ -1,7 +1,7 @@
 import frontendApi from './index.js';
 import { showModal, hideModal } from './native_modal.js';
 import { createMessenger, silentUnlessFailed, type MsgHandle } from './messenger_shim.js';
-import { createAppShellController } from './app_shell_controller.js';
+import { createAppShellController, isConnected, type AccountState } from './app_shell_controller.js';
 import { createThreadListController } from './thread_list_controller.js';
 import {
 	createThreadActionController,
@@ -18,8 +18,14 @@ import type { ThreadListView } from '../shared/mailbox.js';
 import { createThreadDataStore } from './thread_data_store.js';
 import { shownThreadIds } from './thread_data_state.js';
 import type { SeenThread } from './seen_thread.js';
-import type { Result, ThreadDataResponse } from './api.js';
-import type { LabelResponse, HideUntilValue, AppApi } from './api.js';
+import { isUnreachable, type Result, type ThreadDataResponse } from './api.js';
+import type { LabelResponse, HideUntilValue } from './api.js';
+import { createConnection, createRefuseWhileOffline, whenBackOnline } from './connection.js';
+import { createSavedMail, type SavedMailbox } from './saved_mail.js';
+import { createSavedSettings } from './saved_settings.js';
+import { createIndexedDbStorage } from './indexed_db_storage.js';
+import { createMailAgeLine } from './mail_age_line.js';
+import { createCoalescedRefresh, fetchMailboxUnlessStalled } from './mailbox_refresh.js';
 
 // Saves a blob through the browser's download prompt.
 function saveAs(blob: Blob, fileName: string): void {
@@ -32,14 +38,9 @@ function saveAs(blob: Blob, fileName: string): void {
 	setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
-// String.prototype.hashCode is declared in string_extensions.d.ts
+const ERASE_PENDING_KEY = 'nailbox-erase-saved-mail';
 
-interface AuthStatus {
-	configured: boolean;
-	connected: boolean;
-	emailAddress: string | null;
-	scopes: string[];
-}
+// String.prototype.hashCode is declared in string_extensions.d.ts
 
 type LabelItem = LabelResponse & { hue?: number };
 
@@ -65,27 +66,80 @@ document.addEventListener('DOMContentLoaded', function() {
 	var groupingRulesDebugRoot = document.getElementById('grouping-rules-debug-root');
 	var senderRuleModal = document.getElementById('sender-rule-modal')!;
 	var senderRuleRoot = document.getElementById('sender-rule-root');
+	var mailAgeLineElement = document.getElementById('mail-age-line');
 
-	var authStatus: AuthStatus = {
-		configured: false,
-		connected: false,
-		emailAddress: null,
-		scopes: []
-	};
+	var account: AccountState = { kind: 'unknown' };
 	var labelsCache: LabelItem[] = [];
 	var groupingRulesCache: GroupingRulesConfig = { rules: [] };
-	var threadRefreshInFlight = false;
-	var pendingThreadRefresh = false;
-	var threadList = createThreadListStore({ now: function() { return Date.now(); }, render: renderThreadList });
+	function now(): number {
+		return Date.now();
+	}
+	/** Returns what cancels the timer. */
+	function setTimer(callback: () => void, delayMs: number): () => void {
+		const timer = setTimeout(callback, delayMs);
+		return function() { clearTimeout(timer); };
+	}
+	// The probe is only run once appApi and appShellController exist.
+	const connection = createConnection({ now, probe: function() { return appShellController.checkAccount(); } });
+	const appApi = frontendApi.createAppApi(connection);
+	const groupingRulesApi = frontendApi.createGroupingRulesApi(connection);
+	const savedMail = createSavedMail({
+		storage: typeof indexedDB === 'undefined' ? null : createIndexedDbStorage(indexedDB),
+		setTimer,
+		persist: async function() { return await navigator.storage?.persist?.() ?? false; },
+		eraseMarker: {
+			isPending: function() {
+				try {
+					return localStorage.getItem(ERASE_PENDING_KEY) !== null;
+				} catch (error) {
+					console.error('Failed to read whether saved mail is still to be erased', error);
+					return false;
+				}
+			},
+			setPending: function(pending) {
+				try {
+					if (pending) {
+						localStorage.setItem(ERASE_PENDING_KEY, 'yes');
+					} else {
+						localStorage.removeItem(ERASE_PENDING_KEY);
+					}
+				} catch (error) {
+					console.error('Failed to record whether saved mail is still to be erased', { pending }, error);
+				}
+			},
+		},
+	});
+	const mailAgeLine = createMailAgeLine({
+		now,
+		setTimer,
+		show: function(text) {
+			if (mailAgeLineElement) {
+				mailAgeLineElement.textContent = text;
+			}
+		},
+	});
+
+	const refuseWhileOffline = createRefuseWhileOffline(connection, messengerGetter);
+	const savedSettings = createSavedSettings({
+		savedMail,
+		isOffline: connection.isOffline,
+		isAccountConfirmed: function() { return account.kind === 'confirmed'; },
+	});
+
+	var threadList = createThreadListStore({ now, render: renderThreadList });
 	var threadData = createThreadDataStore({
 		fetchThreadData: function(threadId, options) { return appApi.getThreadData(threadId, options); },
 		mailbox: threadList.mailbox,
-		isActive: function() { return authStatus.connected && document.visibilityState === 'visible'; },
-		now: function() { return Date.now(); },
-		setTimer: function(callback, delayMs) {
-			const timer = setTimeout(callback, delayMs);
-			return function() { clearTimeout(timer); };
+		// Not before the server has confirmed whose mail the saved copy is.
+		isActive: function() {
+			return account.kind === 'confirmed' && !connection.isOffline() && document.visibilityState === 'visible';
 		},
+		now,
+		setTimer,
+		saved: savedMail.threads,
+		furtherThreadIds: threadList.savedThreadIds,
+		isOffline: connection.isOffline,
+		onStalled: function() { void connection.probe(); },
 	});
 
 	String.prototype.hashCode = function(this: string): number {
@@ -118,30 +172,40 @@ document.addEventListener('DOMContentLoaded', function() {
 		}
 	}
 
-function renderSetupNeededState(message?: string): void {
-		authShellIsland.setSetupNeeded(message);
+	function emailAddress(): string | null {
+		return isConnected(account) ? account.emailAddress : null;
+	}
+
+	function discardShownMail(): void {
+		mailboxRefresh.abandon();
 		threadList.discard();
 		threadData.discard();
 		islands.clearThreadList();
+		mailAgeLine.cleared();
+		hideModal(threadViewer);
+		clearThreadViewerState();
+	}
+
+	function renderSetupNeededState(message?: string): void {
+		authShellIsland.setSetupNeeded(message);
+		discardShownMail();
 	}
 
 	function renderDisconnectedState(message?: string): void {
 		authShellIsland.setDisconnected(message);
-		threadList.discard();
-		threadData.discard();
-		islands.clearThreadList();
+		discardShownMail();
 	}
 
 	function renderConnectedState(): void {
-		authShellIsland.setConnectedLoading({ emailAddress: authStatus.emailAddress });
+		// With saved mail on screen there is nothing to wait for.
+		if (threadList.mailbox() === null) {
+			authShellIsland.setConnectedLoading({ emailAddress: emailAddress() });
+		}
+		threadViewerIsland.reloadSettings();
 	}
 
-	async function loadLabels(): Promise<Result<void>> {
-		const result = await appApi.loadLabels();
-		if (!result.ok) {
-			return result;
-		}
-		labelsCache = result.value;
+	function applyLabels(labels: LabelItem[]): void {
+		labelsCache = labels;
 		var labelPickerIslandState = islands.ensureLabelPickerIsland();
 		if (labelPickerIslandState) {
 			labelPickerIslandState.instance.setLabels(islands.buildLabelPickerLabels());
@@ -150,12 +214,38 @@ function renderSetupNeededState(message?: string): void {
 		if (threadListIslandState) {
 			threadListIslandState.instance.setLabels(labelsCache);
 		}
+	}
+
+	async function loadLabels(): Promise<Result<void>> {
+		const result = await savedSettings.load('labels', appApi.loadLabels);
+		if (!result.ok) {
+			return result;
+		}
+		applyLabels(result.value);
 		return { ok: true, value: undefined };
 	}
 
+	async function showRestoredMail(saved: SavedMailbox): Promise<() => void> {
+		const settings = await savedSettings.restore();
+		return function() { showSaved(saved, settings); };
+	}
+
+	function showSaved(saved: SavedMailbox, { labels, renderModes, trustedImageSenders }: Awaited<ReturnType<typeof savedSettings.restore>>): void {
+		if (labels !== null) {
+			applyLabels(labels);
+		}
+		threadViewerIsland.restoreSettings({ senderRenderModes: renderModes, trustedImageSenders });
+		groupingRulesCache = {
+			rules: saved.mailbox.groupingRules.rules.map(function(rule) { return { ...rule, conditions: [...rule.conditions] }; }),
+		};
+		authShellIsland.setConnectedLoading({ emailAddress: saved.emailAddress });
+		const view = threadList.snapshotRestored(saved.mailbox, saved.savedAt);
+		authShellIsland.setThreadListState(view.groups.length === 0);
+		mailAgeLine.restored(saved.savedAt);
+	}
+
 	async function loadGroupingRules(): Promise<void> { //TODO: Use Result instead of throwing error.
-		var rulesApi = frontendApi.createGroupingRulesApi();
-		var response = await rulesApi.loadRules();
+		var response = await groupingRulesApi.loadRules();
 		if (!response.ok) {
 			throw response.error instanceof Error ? response.error : new Error('Failed to load grouping rules.');
 		}
@@ -211,61 +301,79 @@ function renderSetupNeededState(message?: string): void {
 		threadData.listRendered(shownThreadIds(view));
 	}
 
-	async function updateUiWithThreadsFromServer(updateMessenger: MsgHandle): Promise<void> {
+	async function updateUiWithThreadsFromServer(updateMessenger: MsgHandle, signal: AbortSignal = new AbortController().signal): Promise<void> {
 		updateMessenger = updateMessenger || messengerGetter().info('Refreshing threads from cache...');
 		updateMessenger.update({
 			type: 'info',
 			message: 'Downloading threads from local cache...'
 		});
-		const requestedAt = threadList.snapshotRequested();
-		const result = await appApi.loadMailbox();
-		if (!result.ok) {
-			// With a list already on screen, the message below is enough.
-			if (threadList.mailbox() === null) {
-				authShellIsland.setError();
-			}
-			console.error('Failed to load threads from the server', result.error);
-			updateMessenger.update({
-				type: 'error',
-				message: 'Failed to load threads: ' + (result.error?.message || String(result.error))
-			});
+		const request = threadList.snapshotRequested();
+		const askedAs = account;
+		const answer = await fetchMailboxUnlessStalled(appApi.loadMailbox, { signal, setTimer });
+		if (answer.kind === 'abandoned') {
+			updateMessenger.update({ type: 'success', message: 'Stopped waiting for an outdated thread list.' });
 			return;
 		}
-		const view = threadList.snapshotReceived(result.value, requestedAt);
-		if (view.groups.length === 0) {
-			authShellIsland.setEmpty();
-		} else {
-			authShellIsland.setIdle();
+		if (answer.kind === 'stalled') {
+			if (threadList.mailbox() === null) {
+				authShellIsland.setUnreachable();
+			}
+			updateMessenger.update({ type: 'info', message: "Gave up waiting, so the thread list wasn't refreshed." });
+			void connection.probe();
+			return;
 		}
+		const result = answer.result;
+		if (!isConnected(account)) {
+			console.info('Not showing a mailbox that arrived after Gmail was disconnected');
+			updateMessenger.update({ type: 'success', message: "Gmail isn't connected, so the threads weren't shown." });
+			return;
+		}
+		if (!result.ok) {
+			const unreachable = isUnreachable(result.error);
+			// With a list already on screen, the message below is enough.
+			if (threadList.mailbox() === null) {
+				if (unreachable) {
+					authShellIsland.setUnreachable();
+				} else {
+					authShellIsland.setError();
+				}
+			}
+			console.error('Failed to load threads from the server', result.error);
+			updateMessenger.update(unreachable
+				? { type: 'info', message: "Offline, so the thread list wasn't refreshed." }
+				: { type: 'error', message: 'Failed to load threads: ' + (result.error?.message || String(result.error)) });
+			return;
+		}
+		const view = threadList.snapshotReceived(result.value, request);
+		mailAgeLine.received(request.sentAt);
+		// Unconfirmed, the address may be another account's.
+		if (askedAs.kind === 'confirmed' && askedAs.emailAddress) {
+			savedMail.saveMailbox({ emailAddress: askedAs.emailAddress, savedAt: request.sentAt, mailbox: result.value });
+		}
+		authShellIsland.setThreadListState(view.groups.length === 0);
 		updateMessenger.update({
 			type: 'success',
 			message: 'GUI updated with cached threads.'
 		});
 	}
 
-	async function refreshThreadsFromServerCoalesced(updateMessenger: MsgHandle): Promise<void> {
-		if (threadRefreshInFlight) {
-			pendingThreadRefresh = true;
-			updateMessenger.update({ type: 'success', message: 'A refresh is already running; the thread list will update again when it finishes.' });
-			return;
+	const mailboxRefresh = createCoalescedRefresh({
+		load: updateUiWithThreadsFromServer,
+		silentHandle: function() { return silentUnlessFailed(messengerGetter()); },
+	});
+	const refreshThreadsFromServerCoalesced = mailboxRefresh.refresh;
+	connection.subscribe(function(state) {
+		if (state.kind === 'offline') {
+			mailboxRefresh.outage();
 		}
-		threadRefreshInFlight = true;
-		try {
-			await updateUiWithThreadsFromServer(updateMessenger);
-		} finally {
-			threadRefreshInFlight = false;
-			if (pendingThreadRefresh) {
-				pendingThreadRefresh = false;
-				await refreshThreadsFromServerCoalesced(silentUnlessFailed(messengerGetter()));
-			}
-		}
-	}
+	});
 
 	const TIME_TICK_MS = 60 * 1000;
+	const OFFLINE_PROBE_MS = 15 * 1000;
 	const THREAD_DATA_MAX_ATTEMPTS = 5;
 	const THREAD_DATA_RETRY_BASE_DELAY_MS = 500;
 
-	// Retries only transient failures (network errors, 5xx). The caller reports the final
+	// Retries only transient failures (network errors, 5xx) while online. The caller reports the final
 	// error on the handle, so this only announces the retries.
 	function getThreadData(threadId: string, updateMessenger: MsgHandle): Promise<Result<ThreadDataResponse>> {
 		return retryWithBackoff(function() { return threadData.load(threadId); }, {
@@ -283,6 +391,9 @@ function renderSetupNeededState(message?: string): void {
 
 	/** seen is what the user saw of the thread where they asked for the picker. */
 	function showLaterPicker(threadId: string, subject: string, seen: SeenThread | null): boolean {
+		if (refuseWhileOffline()) {
+			return false;
+		}
 		var islandState = islands.ensureLaterPickerIsland();
 		if (!threadId) {
 			messengerGetter().error('Missing thread id.');
@@ -304,6 +415,9 @@ function renderSetupNeededState(message?: string): void {
 	}
 
 	function showLabelPickerForBundle(bundleId: string): boolean {
+		if (refuseWhileOffline()) {
+			return false;
+		}
 		var islandState = islands.ensureLabelPickerIsland();
 		if (!bundleId) {
 			messengerGetter().error('Missing bundle id.');
@@ -324,6 +438,9 @@ function renderSetupNeededState(message?: string): void {
 	}
 
 	function openSenderRulePicker(senderEmail: string): void {
+		if (refuseWhileOffline()) {
+			return;
+		}
 		var islandState = islands.ensureSenderRuleIsland();
 		if (!islandState) {
 			messengerGetter().error('Failed to load sender rule picker.');
@@ -333,6 +450,9 @@ function renderSetupNeededState(message?: string): void {
 	}
 
 	function showLaterPickerForBundle(bundleId: string): boolean {
+		if (refuseWhileOffline()) {
+			return false;
+		}
 		var islandState = islands.ensureLaterPickerIsland();
 		if (!bundleId) {
 			messengerGetter().error('Missing bundle id.');
@@ -361,10 +481,9 @@ function renderSetupNeededState(message?: string): void {
 		});
 	}
 
-	var appApi: AppApi = frontendApi.createAppApi();
 	var threadUpdatesConnection = createThreadUpdatesSocket({
 		onThreadsChanged: function() {
-			if (!authStatus.connected) {
+			if (!isConnected(account)) {
 				return;
 			}
 			refreshThreadsFromServerCoalesced(silentUnlessFailed(messengerGetter())).catch(function(error: unknown) {
@@ -372,8 +491,15 @@ function renderSetupNeededState(message?: string): void {
 				messengerGetter().error(error instanceof Error ? error.message : String(error));
 			});
 		},
+		onClose: function() { void connection.probe(); },
 		reportError: function(error: unknown) {
-			messengerGetter().error(error instanceof Error ? error.message : String(error));
+			console.error('Thread updates socket failed', error);
+			// Only announced if it turns out not to be for being offline.
+			void connection.probe().then(function() {
+				if (!connection.isOffline()) {
+					messengerGetter().error('Live updates from Nailbox failed.');
+				}
+			});
 		},
 	});
 	var threadActionController = createThreadActionController({
@@ -382,9 +508,13 @@ function renderSetupNeededState(message?: string): void {
 		threadList: threadList,
 		refreshThreadList: refreshThreadList,
 		forgetThreadData: threadData.forget,
+		isOffline: connection.isOffline,
+		refuseWhileOffline: refuseWhileOffline,
 	});
 	var islands = createIslandManager({
 		frontendApi: frontendApi,
+		groupingRulesApi: groupingRulesApi,
+		refuseWhileOffline: refuseWhileOffline,
 		groupingRulesRoot: groupingRulesRoot,
 		groupingRulesDebugRoot: groupingRulesDebugRoot,
 		labelPickerRoot: labelPickerRoot,
@@ -456,12 +586,14 @@ function renderSetupNeededState(message?: string): void {
 		getThreadData: getThreadData,
 		threadData: threadData,
 		messengerGetter: messengerGetter,
-		threadActionController: threadActionController
+		threadActionController: threadActionController,
+		isOffline: connection.isOffline,
+		refuseWhileOffline: refuseWhileOffline,
 	});
 	var appShellController = createAppShellController({
 		appApi,
 		getAuthStatus: function() {
-			return authStatus;
+			return account;
 		},
 		loadGroupingRules,
 		loadLabels,
@@ -469,42 +601,46 @@ function renderSetupNeededState(message?: string): void {
 		renderConnectedState,
 		renderDisconnectedState,
 		renderSetupNeededState,
-		setAuthStatus: function(nextAuthStatus) {
-			authStatus = nextAuthStatus as AuthStatus;
+		setAuthStatus: function(nextAccount) {
+			account = nextAccount;
 		},
 		syncThreadsFromGoogle,
 		threadUpdatesConnection,
-		updateUiWithThreadsFromServer,
+		updateUiWithThreadsFromServer: refreshThreadsFromServerCoalesced,
+		renderUnreachableState: function() { authShellIsland.setUnreachable(); },
+		savedMail,
+		showRestoredMail,
+		setTimer,
+		hasShownMail: function() { return threadList.mailbox() !== null; },
+		discardShownMail,
+		isOffline: connection.isOffline,
 	});
 	var threadViewerIsland = frontendApi.mountThreadViewerIsland({
 		container: threadViewerRoot,
 		showModal: function() { showModal(threadViewer); },
-		loadSenderRenderModes: async function() {
-			const result = await appApi.loadSenderRenderModes();
-			if (!result.ok) {
-				throw result.error;
-			}
-			return result.value;
+		loadSenderRenderModes: function() {
+			return savedSettings.forViewer('renderModes', appApi.loadSenderRenderModes, {});
 		},
 		saveSenderRenderMode: async function(senderEmail, mode) {
 			const result = await appApi.saveSenderRenderMode(senderEmail, mode);
 			if (!result.ok) {
 				throw result.error;
 			}
+			// So that the saved copy has the change.
+			await savedSettings.saveChanged('renderModes', appApi.loadSenderRenderModes);
 		},
-		loadTrustedImageSenders: async function() {
-			const result = await appApi.loadTrustedImageSenders();
-			if (!result.ok) {
-				throw result.error;
-			}
-			return result.value;
+		loadTrustedImageSenders: function() {
+			return savedSettings.forViewer('trustedImageSenders', appApi.loadTrustedImageSenders, []);
 		},
 		saveTrustedImageSender: async function(senderEmail) {
 			const result = await appApi.saveTrustedImageSender(senderEmail);
 			if (!result.ok) {
 				throw result.error;
 			}
+			await savedSettings.saveChanged('trustedImageSenders', appApi.loadTrustedImageSenders);
 		},
+		refuseWhileOffline: refuseWhileOffline,
+		isOffline: connection.isOffline,
 		summarizeMessage: async function(threadId, messageId) {
 			const result = await appApi.summarizeMessage(threadId, messageId);
 			if (!result.ok) throw result.error;
@@ -513,7 +649,7 @@ function renderSetupNeededState(message?: string): void {
 			return result.value;
 		},
 		hideModal: function() { hideModal(threadViewer); },
-		getEmailAddress: function() { return authStatus.emailAddress; },
+		getEmailAddress: emailAddress,
 		reportError: function(error: unknown) {
 			messengerGetter().error(error instanceof Error ? error.message : String(error));
 		},
@@ -662,7 +798,8 @@ function renderSetupNeededState(message?: string): void {
 		},
 	};
 	function onTimePassed(): void {
-		if (threadList.tick() && authStatus.connected && !threadRefreshInFlight) {
+		mailAgeLine.refresh();
+		if (threadList.tick() && isConnected(account) && !connection.isOffline() && !mailboxRefresh.isRunning()) {
 			refreshThreadsFromServerCoalesced(hourlyRefreshHandle).catch(function(error: unknown) {
 				console.error('Hourly thread list refresh threw', error);
 				messengerGetter().error(error instanceof Error ? error.message : String(error));
@@ -671,18 +808,49 @@ function renderSetupNeededState(message?: string): void {
 	}
 	setInterval(onTimePassed, TIME_TICK_MS);
 	// Phones freeze timers while the page is in the background.
+	function probe(): void {
+		void connection.probe();
+	}
 	document.addEventListener('visibilitychange', function() {
 		if (document.visibilityState === 'visible') {
+			probe();
 			onTimePassed();
 			threadData.resume();
+		} else {
+			// The page may not get another chance.
+			savedMail.flush();
 		}
+	});
+	window.addEventListener('pagehide', function() { savedMail.flush(); });
+	// Neither event says whether Nailbox can be reached, so it is asked.
+	window.addEventListener('online', probe);
+	window.addEventListener('offline', probe);
+	setInterval(function() {
+		if (connection.isOffline() && document.visibilityState === 'visible') {
+			probe();
+		}
+	}, OFFLINE_PROBE_MS);
+
+	function reportLaunch(launch: Promise<Result<unknown>>): void {
+		launch.then(result => {
+			if (!result.ok) {
+				console.error('Failed to start on the mail', result.error);
+				messengerGetter().error(result.error.message);
+			}
+		}).catch(function(error: unknown) {
+			console.error('Failed to start on the mail', error);
+			messengerGetter().error(error instanceof Error ? error.message : String(error));
+		});
+	}
+	connection.subscribe(mailAgeLine.connectionChanged);
+	whenBackOnline(connection, {
+		now,
+		setTimer,
+		run: function() {
+			reportLaunch(appShellController.reconnected());
+			threadData.resume();
+		},
 	});
 
-	appShellController.initialize().then(result => {
-		if (!result.ok) {
-			messengerGetter().error(result.error.message);
-		}
-	}).catch(function(error: unknown) {
-		messengerGetter().error(error instanceof Error ? error.message : String(error));
-	});
+	reportLaunch(appShellController.initialize());
 });

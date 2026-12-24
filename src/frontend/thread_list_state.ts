@@ -7,6 +7,8 @@ import {threadListViewOf, type Mailbox, type ThreadListView} from '../shared/mai
 
 /** How many rows each group on the main page shows. */
 export const MAX_ITEMS_PER_GROUP = 10;
+/** How far down each group threads are saved for reading offline. */
+export const SAVED_ITEMS_PER_GROUP = 50;
 
 /** Logical clock value; only meaningful relative to other Ticks from the same state. */
 export type Tick = number & { readonly __brand: 'Tick' };
@@ -32,6 +34,8 @@ export interface ServerSnapshot {
 	readonly mailbox: Mailbox;
 	/** When the GET was sent, not when it returned. */
 	readonly requestedAt: Tick;
+	/** The same moment as time of day, in milliseconds. */
+	readonly askedAt: number;
 }
 
 export interface ThreadListState {
@@ -76,18 +80,23 @@ export function snapshotRequested(state: ThreadListState): [ThreadListState, Tic
 	return [{ ...state, clock: requestedAt }, requestedAt];
 }
 
-export function snapshotReceived(state: ThreadListState, mailbox: Mailbox, requestedAt: Tick): ThreadListState {
+export function snapshotReceived(state: ThreadListState, mailbox: Mailbox, requestedAt: Tick, askedAt: number): ThreadListState {
 	if (state.snapshot && state.snapshot.requestedAt > requestedAt) {
 		return state;
 	}
 	return {
 		...state,
-		snapshot: { mailbox, requestedAt },
+		snapshot: { mailbox, requestedAt, askedAt },
 		// A GET sent after the server finished the action is authoritative about it.
 		pending: state.pending.filter(function(change) {
 			return change.status === 'in-flight' || change.confirmedAt >= requestedAt;
 		}),
 	};
+}
+
+/** A mailbox saved earlier, which counts as older than any that is asked for. */
+export function snapshotRestored(state: ThreadListState, mailbox: Mailbox, askedAt: number): ThreadListState {
+	return snapshotReceived(state, mailbox, toTick(0), askedAt);
 }
 
 /** Forgets the mailbox and the pending actions, e.g. on disconnecting. */
@@ -102,12 +111,16 @@ export function currentMailbox(state: ThreadListState): Mailbox | null {
 		: state.pending.reduce(function(mailbox, change) { return applyAction(mailbox, change.action); }, state.snapshot.mailbox);
 }
 
-/** What to show as of `now`; nothing before the first snapshot arrives. */
-export function threadListView(state: ThreadListState, now: number): ThreadListView {
+/**
+ * What to show as of `now`; nothing before the first snapshot arrives. The
+ * shuffle is that of the hour the mailbox was asked for, so that offline it
+ * doesn't move on to threads that were never downloaded.
+ */
+export function threadListView(state: ThreadListState, now: number, maxItemsPerGroup: number = MAX_ITEMS_PER_GROUP): ThreadListView {
 	const mailbox = currentMailbox(state);
 	return mailbox === null
 		? { groups: [], listedThreadIds: new Set() }
-		: threadListViewOf(mailbox, now, MAX_ITEMS_PER_GROUP);
+		: threadListViewOf(mailbox, now, maxItemsPerGroup, state.snapshot?.askedAt);
 }
 
 /** Threads whose star change the server has not answered yet. */

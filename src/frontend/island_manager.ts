@@ -4,7 +4,7 @@ import type { NoReplyNeededPayload, SetStarredPayload, ThreadOpenPayload } from 
 import type { ThreadRowItem } from '../shared/types/thread.js';
 import type { ThreadListView } from '../shared/mailbox.js';
 import type { GroupingRulesConfig } from '../shared/types/grouping_rules.js';
-import type { HideUntilValue } from './api.js';
+import type { GroupingRulesApi, HideUntilValue } from './api.js';
 import type { SeenBundle, SeenThread } from './seen_thread.js';
 import type { GroupingRulesDebugIsland } from './grouping_rules_debug_island.js';
 import type { SenderRuleIsland } from './sender_rule_island.js';
@@ -63,9 +63,9 @@ interface IslandState<T> {
 }
 
 interface FrontendApi {
-	mountGroupingRulesSettings?(opts: { container: Element; onSaved?: () => void }): GroupingRulesIsland;
+	mountGroupingRulesSettings?(opts: { container: Element; api: GroupingRulesApi; onSaved?: () => void }): GroupingRulesIsland;
 	mountGroupingRulesDebugIsland?(opts: { container: Element; showModal: () => void; hideModal: () => void }): GroupingRulesDebugIsland;
-	mountSenderRulePicker?(opts: { container: Element; showModal: () => void; hideModal: () => void; onSaved: () => void }): SenderRuleIsland;
+	mountSenderRulePicker?(opts: { container: Element; api: GroupingRulesApi; showModal: () => void; hideModal: () => void; onSaved: () => void }): SenderRuleIsland;
 	mountLaterPickerIsland?(opts: { container: Element; notify: Notify; onDismiss?: () => void }): LaterPickerIsland;
 	mountLabelPickerIsland?(opts: { container: Element; notify: Notify; onDismiss?: () => void; onMoveThread?: (threadId: string, labelId: string, seen: SeenThread | null) => Promise<{ ok: boolean } | undefined>; onMoveBundle?: (bundleId: string, labelId: string, seen: SeenBundle) => Promise<void> }): LabelPickerIsland;
 	mountThreadListIsland?(opts: {
@@ -86,11 +86,14 @@ interface FrontendApi {
 		onOpenLabelPickerForBundle: (payload: BundleLaterPickerPayload) => void;
 		onUngroup: (bundleId: string) => void;
 		onDebugGrouping: (item: ThreadRowItem) => void;
+		refuseWhileOffline: () => boolean;
 	}): ThreadListIsland;
 }
 
 export function createIslandManager({
 	frontendApi,
+	groupingRulesApi,
+	refuseWhileOffline,
 	groupingRulesRoot,
 	groupingRulesDebugRoot,
 	labelPickerRoot,
@@ -129,6 +132,8 @@ export function createIslandManager({
 	onAddSenderRule,
 }: {
 	frontendApi: FrontendApi;
+	groupingRulesApi: GroupingRulesApi;
+	refuseWhileOffline(): boolean;
 	groupingRulesRoot: Element | null;
 	groupingRulesDebugRoot: Element | null;
 	labelPickerRoot: Element | null;
@@ -221,6 +226,7 @@ export function createIslandManager({
 		}
 		groupingRulesIsland = frontendApi.mountGroupingRulesSettings({
 			container: groupingRulesRoot,
+			api: groupingRulesApi,
 			onSaved: function() {
 				hideSettingsModal();
 				refreshAfterGroupingRulesSaved();
@@ -271,6 +277,7 @@ export function createIslandManager({
 		}
 		senderRuleIsland = frontendApi.mountSenderRulePicker({
 			container: senderRuleRoot,
+			api: groupingRulesApi,
 			showModal: showSenderRuleModal,
 			hideModal: hideSenderRuleModal,
 			onSaved: refreshAfterGroupingRulesSaved,
@@ -366,6 +373,7 @@ export function createIslandManager({
 			onOpenLabelPickerForBundle: onOpenLabelPickerForBundle,
 			onUngroup: onUngroup,
 			onDebugGrouping: onDebugGrouping,
+			refuseWhileOffline: refuseWhileOffline,
 		});
 		return {
 			instance: threadListIsland,

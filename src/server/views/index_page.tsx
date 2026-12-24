@@ -44,6 +44,7 @@ function IndexPage({ mainScriptPath, stylesheetPath }: IndexPageAssets) {
 							<i className="bi bi-gear-fill" />
 							{' Email Grouping Settings'}
 						</button>
+						<div id="mail-age-line" className="text-body-secondary small" role="status" />
 						<div id="thread-list-root" />
 					</div>
 					<div id="thread-viewer" className="modal fade" tabIndex={-1} role="dialog">

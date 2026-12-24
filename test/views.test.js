@@ -65,3 +65,14 @@ test('renderProfilePage selects the saved model and never echoes the saved API k
 	assert.match(html, /Saved key \(leave blank to keep it\)/);
 	assert.match(html, /alert-success[^>]*>Profile settings saved\.</);
 });
+
+test('pages link what an iPhone needs to add Nailbox to the Home Screen', () => {
+	const html = renderIndexPage({
+		mainScriptPath: '/public/assets/main-ABC.js',
+		stylesheetPath: '/public/assets/styles-XYZ.css',
+	});
+
+	assert.match(html, /<link rel="manifest" href="\/public\/app\.webmanifest"\/>/);
+	assert.match(html, /<link rel="apple-touch-icon" href="\/public\/apple-touch-icon\.png"\/>/);
+	assert.match(html, /<meta name="apple-mobile-web-app-title" content="Nailbox"\/>/);
+});

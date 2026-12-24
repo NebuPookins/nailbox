@@ -4,6 +4,7 @@ import type { PersonDto } from '../shared/types/thread.js';
 import type { ThreadOpenPayload } from './thread_grouping.js';
 import type { SeenThread } from './seen_thread.js';
 import type { Result, ThreadDataResponse } from './api.js';
+import { NOT_SAVED_OFFLINE, OfflineError, REPLY_NOT_SENT_OFFLINE, type RefuseWhileOffline } from './connection.js';
 import type { Messenger, MsgHandle } from './messenger_shim.js';
 
 interface OpenThreadOptions extends Partial<ThreadOpenPayload> {
@@ -119,12 +120,16 @@ export function createThreadViewerController({
 	threadData,
 	messengerGetter,
 	threadActionController,
+	isOffline,
+	refuseWhileOffline,
 }: {
 	appApi: AppApi;
 	getThreadData(threadId: string, messenger: MsgHandle): Promise<Result<ThreadDataResponse>>;
-	threadData: Pick<ThreadDataStore, 'held' | 'refresh' | 'watch' | 'unwatch'>;
+	threadData: Pick<ThreadDataStore, 'held' | 'readSaved' | 'refresh' | 'watch' | 'unwatch'>;
 	messengerGetter(): Messenger;
 	threadActionController: ThreadActionController;
+	isOffline(): boolean;
+	refuseWhileOffline: RefuseWhileOffline;
 }) {
 	// Guards against a double-click sending the same reply twice.
 	let replyInFlight = false;
@@ -138,6 +143,20 @@ export function createThreadViewerController({
 				options.applyThreadData(fresh);
 			}
 		});
+	}
+
+	/** Shows a copy that was already downloaded, then checks it with the server. */
+	function showDownloaded(options: OpenThreadOptions, data: ThreadDataResponse, showModal: () => void): void {
+		try {
+			// The row reflects the user's own pending changes, which the copy may predate.
+			options.showThread({ ...shownThreadOf(data), inInbox: options.inInbox ?? data.inInbox });
+			showModal();
+			follow(options, data);
+			threadData.refresh(options.threadId);
+		} catch (error) {
+			console.error('Failed to show a downloaded thread', { threadId: options.threadId }, error);
+			showError(error);
+		}
 	}
 
 	async function sendReply(options: ReplyAllOptions): Promise<Result<{ messageId: string }>> {
@@ -200,7 +219,8 @@ export function createThreadViewerController({
 				// The action removes the row right away, so close the modal now rather than after the
 				// server responds; a failure brings the row back and is reported through the messenger.
 				const pending = action(options);
-				if (!keepOpen(options)) {
+				// Offline the action is refused, so the thread stays open.
+				if (!isOffline() && !keepOpen(options)) {
 					options.hideModal();
 				}
 				return await pending;
@@ -238,25 +258,31 @@ export function createThreadViewerController({
 			options.setThreadsLoadingText(options.snippet || '');
 			const held = threadData.held(threadId);
 			if (held !== null) {
-				try {
-					// The row reflects the user's own pending changes, which the copy may predate.
-					options.showThread({ ...shownThreadOf(held), inInbox: options.inInbox ?? held.inInbox });
-					options.showModal();
-					follow(options, held);
-					threadData.refresh(threadId);
-				} catch (error) {
-					console.error('Failed to show a downloaded thread', { threadId }, error);
-					showError(error);
-				}
+				showDownloaded(options, held, () => options.showModal());
 				return;
 			}
-			var actionMessenger = messengerGetter().info('Downloading thread data for ' + threadId + '...');
+			const isStillOpen = () => options.getCurrentThreadId() === threadId && openNumber === openCount;
 			options.showLoading();
 			options.showModal();
+			const saved = await threadData.readSaved(threadId);
+			if (!isStillOpen()) {
+				return;
+			}
+			if (saved !== null) {
+				options.hideLoading();
+				showDownloaded(options, saved, () => {});
+				return;
+			}
+			if (isOffline()) {
+				options.hideLoading();
+				messengerGetter().error(NOT_SAVED_OFFLINE);
+				return;
+			}
+			const actionMessenger = messengerGetter().info('Downloading thread data for ' + threadId + '...');
 			function failDownload(error: unknown): void {
 				const message = error instanceof Error ? error.message : String(error);
 				console.error('Failed to download thread data', { threadId }, error);
-				actionMessenger.update({ type: 'error', message: 'Failed to download thread data for ' + threadId + ': ' + message });
+				actionMessenger.update({ type: 'error', message: error instanceof OfflineError ? message : 'Failed to download thread data for ' + threadId + ': ' + message });
 			}
 			try {
 				const threadDataResult = await getThreadData(threadId, actionMessenger);
@@ -264,7 +290,7 @@ export function createThreadViewerController({
 					failDownload(threadDataResult.error);
 					return;
 				}
-				if (options.getCurrentThreadId() !== threadId || openNumber !== openCount) {
+				if (!isStillOpen()) {
 					actionMessenger.update({ type: 'success', message: 'Downloaded thread data for ' + threadId + ' (another thread is now open).' });
 					return;
 				}
@@ -280,6 +306,9 @@ export function createThreadViewerController({
 		// Reports progress and the outcome (including the server's error message)
 		// in the status strip, so clicking Reply all always gives visible feedback.
 		async replyAll(options: ReplyAllOptions): Promise<Result<{ messageId: string }>> {
+			if (refuseWhileOffline(REPLY_NOT_SENT_OFFLINE)) {
+				return { ok: false, error: new OfflineError(REPLY_NOT_SENT_OFFLINE) };
+			}
 			if (replyInFlight) {
 				console.warn('Ignoring Reply all: a reply is already being sent', { threadId: options.threadId });
 				return { ok: false, error: new Error('A reply is already being sent.') };
@@ -306,6 +335,9 @@ export function createThreadViewerController({
 		},
 
 		async downloadAttachment(options: DownloadAttachmentOptions) {
+			if (refuseWhileOffline("You're offline, and attachments aren't saved on this device.")) {
+				return { ok: false, reason: 'offline' };
+			}
 			const result = await appApi.getAttachment(options.messageId, options.attachmentId);
 			if (!result.ok) {
 				showError(result.error);
@@ -348,6 +380,9 @@ export function createThreadViewerController({
 		showLaterPicker(options: ShowLaterPickerOptions) {
 			if (!options.threadId) {
 				messengerGetter().error('Missing thread id.');
+				return false;
+			}
+			if (refuseWhileOffline()) {
 				return false;
 			}
 			options.hideModal();

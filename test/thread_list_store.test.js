@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createThreadListStore } from '../src/frontend/thread_list_store.js';
-import { HOUR, mailbox, NOW, rowIds, thread } from './support/mailbox_fixtures.js';
+import { DAY, HOUR, mailbox, NOW, rowIds, thread } from './support/mailbox_fixtures.js';
 
 function createStore(facts) {
 	const clock = { now: NOW };
@@ -123,4 +123,72 @@ test('a star is reported as pending until its request ends', async () => {
 
 	assert.deepEqual(pendingDuringRequest, ['a']);
 	assert.deepEqual([...lastRender().pendingStarThreadIds], []);
+});
+
+const LATER = { type: 'when-i-have-time', hiddenOn: NOW };
+const MANY = 'abcdefghijklmnopqrst'.split('');
+const WHEN_I_HAVE_TIME = mailbox(
+	MANY.map((id) => thread(id, { lastUpdated: NOW - DAY, lastReceived: NOW - DAY })),
+	{ hideUntils: Object.fromEntries(MANY.map((id) => [id, LATER])) },
+);
+
+test('the shuffle stays that of the mailbox shown until one of a new hour arrives', () => {
+	const { store, clock, shown, lastRender } = createStore(WHEN_I_HAVE_TIME);
+	const first = shown();
+
+	clock.now = NOW + HOUR;
+	store.tick();
+	assert.deepEqual(shown(), first);
+
+	store.snapshotReceived(WHEN_I_HAVE_TIME, store.snapshotRequested());
+
+	assert.notDeepEqual(shown(), first);
+	assert.equal(lastRender().animateRemovals, false);
+});
+
+test('a mailbox of the same hour animates what it no longer lists', () => {
+	const { store, lastRender } = createStore(AB);
+
+	store.snapshotReceived(mailbox([thread('a')]), store.snapshotRequested());
+
+	assert.equal(lastRender().animateRemovals, true);
+});
+
+test('a restored mailbox shows in the shuffle of when it was saved', () => {
+	const then = createStore(WHEN_I_HAVE_TIME).shown();
+	const renders = [];
+	const store = createThreadListStore({ now: () => NOW + 5 * HOUR, render: (view) => renders.push(view) });
+
+	store.snapshotRestored(WHEN_I_HAVE_TIME, NOW);
+
+	assert.deepEqual(rowIds(renders.at(-1).groups), then);
+	assert.equal(store.tick(), true);
+});
+
+test('actions on a restored mailbox survive the arrival of a mailbox asked for before they finished', async () => {
+	const renders = [];
+	const store = createThreadListStore({ now: () => NOW, render: (view) => renders.push(view) });
+	store.snapshotRestored(AB, NOW - DAY);
+	const request = store.snapshotRequested();
+	await store.run(ARCHIVE_A, async () => ({ ok: true, value: null }));
+
+	store.snapshotReceived(AB, request);
+
+	assert.deepEqual(rowIds(renders.at(-1).groups), ['b']);
+});
+
+test('a restored mailbox does not replace a fetched one', () => {
+	const { store, shown } = createStore(AB);
+
+	store.snapshotRestored(mailbox([thread('c')]), NOW - DAY);
+
+	assert.deepEqual(shown(), ['a', 'b']);
+});
+
+test('the threads saved for reading offline reach further down than those shown', () => {
+	const { store, shown } = createStore(WHEN_I_HAVE_TIME);
+
+	assert.equal(shown().length, 10);
+	assert.deepEqual(store.savedThreadIds().slice(0, 10), shown());
+	assert.equal(store.savedThreadIds().length, 20);
 });

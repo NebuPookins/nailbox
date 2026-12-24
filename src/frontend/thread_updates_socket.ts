@@ -1,9 +1,12 @@
 export function createThreadUpdatesSocket({
 	onThreadsChanged,
+	onClose,
 	reportError,
 	webSocketFactory = (url: string) => new WebSocket(url),
 }: {
 	onThreadsChanged(): void;
+	/** The server ended the connection, or it broke. */
+	onClose?(): void;
 	reportError?(error: unknown): void;
 	webSocketFactory?: (url: string) => WebSocket;
 }) {
@@ -44,11 +47,14 @@ export function createThreadUpdatesSocket({
 			return;
 		}
 		wasManuallyClosed = false;
-		socket = webSocketFactory(buildUrl());
-		socket.addEventListener('open', () => {
+		const opened = webSocketFactory(buildUrl());
+		socket = opened;
+		// One that was replaced or disconnected has nothing more to say.
+		const isCurrent = () => socket === opened;
+		opened.addEventListener('open', () => {
 			reconnectDelayMs = 1000;
 		});
-		socket.addEventListener('message', (event) => {
+		opened.addEventListener('message', (event) => {
 			try {
 				const payload = JSON.parse(String(event.data));
 				if (payload && payload.type === 'threads-changed') {
@@ -58,12 +64,18 @@ export function createThreadUpdatesSocket({
 				reportError?.(error);
 			}
 		});
-		socket.addEventListener('close', () => {
+		opened.addEventListener('close', () => {
+			if (!isCurrent()) {
+				return;
+			}
 			socket = null;
 			scheduleReconnect();
+			onClose?.();
 		});
-		socket.addEventListener('error', (error) => {
-			reportError?.(error);
+		opened.addEventListener('error', (error) => {
+			if (isCurrent()) {
+				reportError?.(error);
+			}
 		});
 	}
 
@@ -76,9 +88,17 @@ export function createThreadUpdatesSocket({
 		}
 	}
 
+	/** Replaces the socket, as one from before an outage can look open while dead. */
+	function reconnect(): void {
+		disconnect();
+		reconnectDelayMs = 1000;
+		connect();
+	}
+
 	return {
 		connect,
 		disconnect,
+		reconnect,
 	};
 }
 

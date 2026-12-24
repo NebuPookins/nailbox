@@ -1,5 +1,7 @@
 /** Builders for downloaded threads, and a store run against a fake server and clock. */
+import { createSavedMail } from '../../src/frontend/saved_mail.js';
 import { createThreadDataStore } from '../../src/frontend/thread_data_store.js';
+import { settle } from './async.js';
 import { mailbox, NOW, thread } from './mailbox_fixtures.js';
 
 export function message(messageId, overrides = {}) {
@@ -34,15 +36,16 @@ export const ok = (value) => ({ ok: true, value });
 
 export const failed = (status) => ({ ok: false, error: Object.assign(new Error(`status ${status}`), { status }) });
 
-const settle = () => new Promise((resolve) => setImmediate(resolve));
+/** Where nothing can be saved. */
+const nowhere = () => createSavedMail({ storage: null, setTimer: () => () => {}, persist: async () => false }).threads;
 
 /**
  * The fake server holds requests until answer() is called, which answers the
  * oldest one waiting for the thread. As with fetch, an aborted request fails.
  * Each thread of the mailbox has the message ids given in `threads`.
  */
-export function downloadHarness(threads, { budget } = {}) {
-	const app = { now: NOW, active: true, requests: [], timers: [] };
+export function downloadHarness(threads, { budget, saved = nowhere(), diskBudget, further = [] } = {}) {
+	const app = { now: NOW, active: true, offline: false, stalls: 0, further, requests: [], timers: [] };
 	let facts;
 	const setThreads = (next) => {
 		facts = mailbox(Object.entries(next).map(([threadId, messageIds]) => thread(threadId, { messageIds })));
@@ -62,6 +65,11 @@ export function downloadHarness(threads, { budget } = {}) {
 			return () => { app.timers = app.timers.filter((other) => other !== timer); };
 		},
 		budget,
+		saved,
+		diskBudget,
+		furtherThreadIds: () => app.further,
+		isOffline: () => app.offline,
+		onStalled: () => { app.stalls += 1; },
 	});
 
 	/** Lets time pass, firing the timers that come due. */

@@ -1,6 +1,7 @@
 import type { Mailbox } from '../shared/mailbox.js';
 import type { GroupingRulesConfig } from '../shared/types/grouping_rules.js';
 import type { SeenThread } from './seen_thread.js';
+import { NOTHING_CHANGED_OFFLINE, OfflineError, type Connection } from './connection.js';
 import { z } from 'zod';
 import { RENDER_MODES, type RenderMode } from '../server/types/config.js';
 
@@ -19,6 +20,31 @@ interface RequestOptions {
 	cache?: RequestCache;
 	/** Called when the response headers, and each chunk of the body, arrive. */
 	onProgress?: () => void;
+	/** Gives up, as unreachable, if the answer takes longer. Never for actions. */
+	timeLimitMs?: number;
+}
+
+/** Where requests report whether Nailbox answered, and learn whether to bother. */
+export type ApiConnection = Pick<Connection, 'isOffline' | 'report'>;
+
+export const AUTH_STATUS_TIME_LIMIT_MS = 8_000;
+
+/** Statuses a proxy answers with when it can't reach the server behind it. */
+const GATEWAY_STATUSES: readonly number[] = [502, 503, 504];
+
+/** Whether the request failed for lack of an answer from Nailbox. */
+export function isUnreachable(error: Error): boolean {
+	return error instanceof OfflineError || 'unreachable' in error;
+}
+
+function asUnreachable(error: Error): Error {
+	return Object.assign(error, { unreachable: true });
+}
+
+/** Nailbox uses those statuses too, with an error of its own in the body. */
+function isFromNailbox(responseBody: JsonValue): boolean {
+	return responseBody !== null && typeof responseBody === 'object' && !Array.isArray(responseBody)
+		&& ('code' in responseBody || 'humanErrorMessage' in responseBody);
 }
 
 export type HideUntilValue =
@@ -133,7 +159,7 @@ const setHideUntilSchema = z.discriminatedUnion('type', [
 	z.object({type: z.literal('when-i-have-time'), hiddenOn: z.number(), seenThrough: z.number().optional()}),
 ]);
 
-const mailboxSchema: z.ZodType<Mailbox> = z.object({
+export const mailboxSchema: z.ZodType<Mailbox> = z.object({
 	threads: z.array(z.object({
 		threadId: z.string(),
 		senders: z.array(personSchema),
@@ -157,9 +183,9 @@ const mailboxSchema: z.ZodType<Mailbox> = z.object({
 	groupingRules: groupingRulesConfigSchema,
 });
 
-const trustedImageSendersSchema = z.array(z.string());
+export const trustedImageSendersSchema = z.array(z.string());
 
-const senderRenderModesSchema = z.record(z.string(), z.enum(RENDER_MODES));
+export const senderRenderModesSchema = z.record(z.string(), z.enum(RENDER_MODES));
 
 const createBundleResponseSchema = z.object({
 	bundleId: z.string().optional(),
@@ -185,7 +211,7 @@ const labelResponseSchema = z.object({
 	labelListVisibility: z.enum(['labelShow', 'labelShowIfUnread', 'labelHide']).optional(),
 });
 
-const labelsResponseSchema = z.array(labelResponseSchema);
+export const labelsResponseSchema = z.array(labelResponseSchema);
 
 const sendMessageResponseSchema = z.object({
 	id: z.string().optional(),
@@ -227,7 +253,7 @@ const threadMessageSchema = z.object({
 	summary: emailSummarySchema.optional(),
 });
 
-const threadDataResponseSchema = z.object({
+export const threadDataResponseSchema = z.object({
 	messages: z.array(threadMessageSchema),
 	inInbox: z.boolean(),
 	/** Replies to my latest message that "Not a real reply" would make stop counting. */
@@ -256,7 +282,7 @@ type CreateBundleResponse = z.infer<typeof createBundleResponseSchema>;
 type Rfc2822Response = z.infer<typeof rfc2822ResponseSchema>;
 type AttachmentResponse = z.infer<typeof attachmentResponseSchema>;
 type AuthStatusResponse = z.infer<typeof authStatusResponseSchema>;
-type LabelsResponse = z.infer<typeof labelsResponseSchema>;
+export type LabelsResponse = z.infer<typeof labelsResponseSchema>;
 type SendMessageResponse = z.infer<typeof sendMessageResponseSchema>;
 type SyncThreadsResponse = z.infer<typeof syncThreadsResponseSchema>;
 export type NotARealReplyResponse = z.infer<typeof notARealReplyResponseSchema>;
@@ -265,8 +291,17 @@ export type MoveThreadResponse = z.infer<typeof moveThreadResponseSchema>;
 export type ThreadDataResponse = z.infer<typeof threadDataResponseSchema>;
 export type EmailSummaryResponse = NonNullable<z.infer<typeof threadMessageSchema>['summary']>;
 
-async function request(url: string, options: RequestOptions = {}): Promise<Result<JsonValue>> {
-	const { accept, onProgress, ...fetchOptions } = options;
+/**
+ * Every request goes through here, which is also the last guard against
+ * sending an action while offline.
+ */
+async function requestVia(connection: ApiConnection, url: string, options: RequestOptions = {}): Promise<Result<JsonValue>> {
+	const { accept, onProgress, timeLimitMs, ...fetchOptions } = options;
+	const method = fetchOptions.method ?? 'GET';
+	if (method !== 'GET' && connection.isOffline()) {
+		console.warn('Not sending a request while offline', { url, method });
+		return { ok: false, error: new OfflineError(NOTHING_CHANGED_OFFLINE) };
+	}
 	const headers: Record<string, string> = {
 		...fetchOptions.headers,
 	};
@@ -276,39 +311,73 @@ async function request(url: string, options: RequestOptions = {}): Promise<Resul
 	if (fetchOptions.body && !headers['Content-Type']) {
 		headers['Content-Type'] = 'application/json';
 	}
-	// fetch rejects on network failure; return that as a failed Result so
-	// callers relying on the Result contract always see the error.
-	let response: Response;
+	const timeLimit = timeLimitMs === undefined ? null : new AbortController();
+	const timer = timeLimitMs === undefined ? undefined : setTimeout(() => {
+		timeLimit?.abort(new Error(`No answer from Nailbox within ${timeLimitMs / 1000} s`));
+	}, timeLimitMs);
+	const signal = timeLimit?.signal ?? fetchOptions.signal;
+
+	/** An aborted request says nothing, unless it was the time limit that aborted it. */
+	function failedToArrive(error: unknown): Result<never> {
+		console.error('Request failed before a response arrived', { url, method }, error);
+		const failure = error instanceof Error ? error : new Error(String(error));
+		if (fetchOptions.signal?.aborted) {
+			return { ok: false, error: failure };
+		}
+		connection.report('unreachable');
+		return { ok: false, error: asUnreachable(failure) };
+	}
+
 	try {
-		response = await fetch(url, {
-			...fetchOptions,
-			headers,
-		});
-	} catch (error) {
-		console.error('Request failed before a response arrived', { url, method: fetchOptions.method ?? 'GET' }, error);
-		return { ok: false, error: error instanceof Error ? error : new Error(String(error)) };
+		// fetch rejects on network failure; return that as a failed Result so
+		// callers relying on the Result contract always see the error.
+		let response: Response;
+		try {
+			response = await fetch(url, {
+				...fetchOptions,
+				headers,
+				...(signal ? { signal } : {}),
+			});
+		} catch (error) {
+			return failedToArrive(error);
+		}
+		onProgress?.();
+		const isGatewayStatus = GATEWAY_STATUSES.includes(response.status);
+		if (!isGatewayStatus) {
+			connection.report('reachable');
+		}
+		if (response.status === 204) {
+			return { ok: true, value: null };
+		}
+		const bodyResult = await readResponseBody(response, onProgress);
+		if (!bodyResult.ok) {
+			// A body that doesn't parse did arrive; anything else is the connection breaking.
+			return bodyResult.error instanceof SyntaxError && !isGatewayStatus
+				? { ok: false, error: bodyResult.error }
+				: failedToArrive(bodyResult.error);
+		}
+		const responseBody: JsonValue = bodyResult.value;
+		const isAnswer = !isGatewayStatus || isFromNailbox(responseBody);
+		if (isGatewayStatus) {
+			connection.report(isAnswer ? 'reachable' : 'unreachable');
+		}
+		if (!response.ok) {
+			const error = buildApiError(response, responseBody);
+			return { ok: false, error: isAnswer ? error : asUnreachable(error) };
+		}
+		return { ok: true, value: responseBody };
+	} finally {
+		clearTimeout(timer);
 	}
-	onProgress?.();
-	if (response.status === 204) {
-		return { ok: true, value: null };
-	}
-	const bodyResult = await readResponseBody(response, onProgress);
-	if (!bodyResult.ok) {
-		return { ok: false, error: bodyResult.error };
-	}
-	const responseBody: JsonValue = bodyResult.value;
-	if (!response.ok) {
-		const error = buildApiError(response, responseBody);
-		return { ok: false, error };
-	}
-	return { ok: true, value: responseBody };
 }
+
+type Request = (url: string, options?: RequestOptions) => Promise<Result<JsonValue>>;
 
 type SeenMessageIds = SeenThread['messageIds'];
 type SeenMessageIdsByThreadId = Readonly<Record<string, SeenMessageIds>>;
 
 /** A request that takes a bundle's members out of the inbox. */
-async function removeBundleFromInbox(url: string, body: object): Promise<Result<BundleRemovalResponse>> {
+async function removeBundleFromInbox(request: Request, url: string, body: object): Promise<Result<BundleRemovalResponse>> {
 	const result = await request(url, {body: JSON.stringify(body), method: 'POST'});
 	if (!result.ok) return result;
 	const parseResult = bundleRemovalResponseSchema.safeParse(result.value);
@@ -319,13 +388,14 @@ async function removeBundleFromInbox(url: string, body: object): Promise<Result<
 	return { ok: true, value: parseResult.data };
 }
 
-export function createAppApi() {
+export function createAppApi(connection: ApiConnection) {
+	const request: Request = (url, options) => requestVia(connection, url, options);
 	return {
 		addLabelToBundle(bundleId: string, labelId: string, seenMessageIdsByThreadId: SeenMessageIdsByThreadId): Promise<Result<BundleRemovalResponse>> {
-			return removeBundleFromInbox(`/api/bundles/${bundleId}/label`, {labelId, seenMessageIdsByThreadId});
+			return removeBundleFromInbox(request, `/api/bundles/${bundleId}/label`, {labelId, seenMessageIdsByThreadId});
 		},
 		archiveBundle(bundleId: string, seenMessageIdsByThreadId: SeenMessageIdsByThreadId): Promise<Result<BundleRemovalResponse>> {
-			return removeBundleFromInbox(`/api/bundles/${bundleId}/archive`, {seenMessageIdsByThreadId});
+			return removeBundleFromInbox(request, `/api/bundles/${bundleId}/archive`, {seenMessageIdsByThreadId});
 		},
 		/** Fails if the thread has a message that isn't in seenMessageIds, as do deleteThread, markThreadAsSpam and moveThreadToLabel. */
 		archiveThread(threadId: string, seenMessageIds: SeenMessageIds): Promise<Result<JsonValue>> {
@@ -442,9 +512,11 @@ export function createAppApi() {
 				method: 'PUT',
 			});
 		},
+		/** Also what probes whether Nailbox can be reached, hence the time limit. */
 		loadAuthStatus(): Promise<Result<AuthStatusResponse>> {
 			return request('/api/auth/status', {
 				method: 'GET',
+				timeLimitMs: AUTH_STATUS_TIME_LIMIT_MS,
 			}).then(result => {
 				if (!result.ok) return result;
 				const parseResult = authStatusResponseSchema.safeParse(result.value);
@@ -456,8 +528,9 @@ export function createAppApi() {
 			});
 		},
 		/** The facts the thread list is derived from; see Mailbox. */
-		loadMailbox(): Promise<Result<Mailbox>> {
+		loadMailbox(options: Pick<RequestOptions, 'signal' | 'onProgress'> = {}): Promise<Result<Mailbox>> {
 			return request('/api/mailbox', {
+				...options,
 				method: 'GET',
 			}).then(result => {
 				if (!result.ok) return result;
@@ -642,12 +715,13 @@ export type AppApi = ReturnType<typeof createAppApi>;
  * Creates an API client for managing email grouping rules configuration.
  * Provides methods to load and save the rules that determine how emails are grouped in the UI.
  */
-export function createGroupingRulesApi(): {
+export function createGroupingRulesApi(connection: ApiConnection): {
 	/** Loads the current email grouping rules configuration from the server. */
 	loadRules(): Promise<Result<GroupingRulesConfig>>;
 	/** Saves the given configuration to the server, replacing the stored one. */
 	saveRules(config: GroupingRulesConfig): Promise<Result<JsonValue>>;
 } {
+	const request: Request = (url, options) => requestVia(connection, url, options);
 	return {
 		async loadRules(): Promise<Result<GroupingRulesConfig>> {
 			const result: Result<JsonValue> = await request('/api/email-grouping-rules', {

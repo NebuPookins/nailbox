@@ -86,6 +86,31 @@ error.
 * `npm test` runs the test suite.
 * `npx tsc -p tsconfig.json` type-checks the project.
 
+## Add to an iPhone's Home Screen
+
+1. Open Nailbox's `https` address in Safari.
+2. Tap **Share**, then **Add to Home Screen**.
+3. Open it from the Home Screen once while online: the app has its own storage,
+   separate from Safari's.
+
+After that the page opens even when the server can't be reached. This needs a
+service worker, which browsers only allow over `https` (or on `localhost`).
+
+### Reading offline
+
+The browser saves the mail list, the labels and display settings, and the
+threads near the top of each group (up to 50 rows per group) plus those you
+open, up to about 100 MB. At launch the saved mail shows at once and is then
+updated. Without a connection (no signal, or Tailscale off) you can still read
+it, but not change anything: there is no offline archiving, replying and so on.
+
+* It is only as fresh as the last time Nailbox was open; nothing is downloaded
+  in the background while it is closed.
+* Attachments and images aren't saved.
+* Anyone who can use the unlocked device can read the saved mail.
+* **Disconnect** erases it on the device you press it on, and on your other
+  devices the next time Nailbox there reaches the server.
+
 ## Docker
 
 `compose.yaml` runs Nailbox as its own node on your tailnet, served at

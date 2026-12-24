@@ -1,4 +1,5 @@
 import type { Result } from './api.js';
+import { OfflineError } from './connection.js';
 
 /** The HTTP status a failed request got; null if no response arrived. */
 export function httpStatusOf(error: Error): number | null {
@@ -7,9 +8,13 @@ export function httpStatusOf(error: Error): number | null {
 
 /**
  * Whether a failed request is worth repeating: network failures (no HTTP status on the
- * error) and server-side 5xx responses. Any other HTTP status (e.g. 4xx) is final.
+ * error) and server-side 5xx responses. Any other HTTP status (e.g. 4xx) is final,
+ * as is not having tried for being offline.
  */
 export function isRetryableError(error: Error): boolean {
+	if (error instanceof OfflineError) {
+		return false;
+	}
 	const status = httpStatusOf(error);
 	return status === null || status >= 500;
 }

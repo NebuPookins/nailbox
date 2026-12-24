@@ -31,23 +31,36 @@ function createMessengerGetter() {
 	};
 }
 
+/** The dependencies that don't matter to a test: nothing saved, and online. */
+const NOTHING_SAVED = {
+	savedMail: { readMailbox: async () => null, erase: async () => true, claim: async () => true },
+	setTimer: () => () => {},
+	showRestoredMail: async () => { throw new Error('unused'); },
+	hasShownMail: () => false,
+	discardShownMail: () => { throw new Error('unused'); },
+	renderUnreachableState: () => { throw new Error('unused'); },
+	isOffline: () => false,
+};
+
 test('initialize renders setup-needed state when OAuth is not configured', async () => {
-	let authStatus = { configured: false, connected: false };
+	const authStatus = { configured: false, connected: false };
 	const renders = [];
+	let account = { kind: 'unknown' };
 	const controller = createAppShellController({
+		...NOTHING_SAVED,
 		appApi: {
 			async loadAuthStatus() {
 				return { ok: true, value: authStatus };
 			},
 		},
-		getAuthStatus: () => ({ ok: true, value: authStatus }),
+		getAuthStatus: () => account,
 		loadGroupingRules: () => { throw new Error('unused'); },
 		loadLabels: () => { throw new Error('unused'); },
 		messengerGetter: createMessengerGetter().messengerGetter,
 		renderConnectedState: () => { renders.push('connected'); },
 		renderDisconnectedState: () => { renders.push('disconnected'); },
 		renderSetupNeededState: () => { renders.push('setup'); },
-		setAuthStatus: (value) => { authStatus = value; },
+		setAuthStatus: (value) => { account = value; },
 		syncThreadsFromGoogle: () => { throw new Error('unused'); },
 		threadUpdatesConnection: undefined,
 		updateUiWithThreadsFromServer: () => { throw new Error('unused'); },
@@ -60,7 +73,7 @@ test('initialize renders setup-needed state when OAuth is not configured', async
 });
 
 test('initialize bootstraps a connected session and opens thread updates connection', async () => {
-	let authStatus = {
+	const authStatus = {
 		configured: true,
 		connected: true,
 		emailAddress: 'me@example.com',
@@ -75,21 +88,23 @@ test('initialize bootstraps a connected session and opens thread updates connect
 			calls.push('disconnectThreadUpdates');
 		},
 	};
+	let account = { kind: 'unknown' };
 	const controller = createAppShellController({
+		...NOTHING_SAVED,
 		appApi: {
 			async loadAuthStatus() {
 				calls.push('loadAuthStatus');
 				return { ok: true, value: authStatus };
 			},
 		},
-		getAuthStatus: () => ({ ok: true, value: authStatus }),
+		getAuthStatus: () => account,
 		loadGroupingRules: async () => { calls.push('loadGroupingRules'); },
 		loadLabels: async () => { calls.push('loadLabels'); return { ok: true, value: undefined }; },
 		messengerGetter,
 		renderConnectedState: () => { calls.push('renderConnectedState'); },
 		renderDisconnectedState: () => { calls.push('renderDisconnectedState'); },
 		renderSetupNeededState: () => { calls.push('renderSetupNeededState'); },
-		setAuthStatus: (value) => { authStatus = value; },
+		setAuthStatus: (value) => { account = value; },
 		syncThreadsFromGoogle: async (messenger) => { calls.push(['syncThreadsFromGoogle', Boolean(messenger)]); },
 		threadUpdatesConnection,
 		updateUiWithThreadsFromServer: async (messenger) => { calls.push(['updateUiWithThreadsFromServer', Boolean(messenger)]); },
@@ -114,12 +129,13 @@ test('initialize bootstraps a connected session and opens thread updates connect
 test('initialize returns error result when loadAuthStatus fails', async () => {
 	const renders = [];
 	const controller = createAppShellController({
+		...NOTHING_SAVED,
 		appApi: {
 			async loadAuthStatus() {
 				return { ok: false, error: new Error('Network error') };
 			},
 		},
-		getAuthStatus: () => ({ configured: false, connected: false }),
+		getAuthStatus: () => ({ kind: 'unknown' }),
 		loadGroupingRules: () => { throw new Error('unused'); },
 		loadLabels: () => { throw new Error('unused'); },
 		messengerGetter: createMessengerGetter().messengerGetter,
@@ -139,11 +155,7 @@ test('initialize returns error result when loadAuthStatus fails', async () => {
 });
 
 test('disconnectGmail clears the local auth session and renders the disconnected state', async () => {
-	let authStatus = {
-		configured: true,
-		connected: true,
-		emailAddress: 'me@example.com',
-	};
+	let account = { kind: 'confirmed', emailAddress: 'me@example.com' };
 	const renders = [];
 	const threadUpdatesConnection = {
 		connect() {
@@ -154,19 +166,21 @@ test('disconnectGmail clears the local auth session and renders the disconnected
 		},
 	};
 	const controller = createAppShellController({
+		...NOTHING_SAVED,
 		appApi: {
 			async disconnectGmail() {
 				renders.push('disconnectRequest');
+				return { ok: true, value: null };
 			},
 		},
-		getAuthStatus: () => ({ ok: true, value: authStatus }),
+		getAuthStatus: () => account,
 		loadGroupingRules: () => { throw new Error('unused'); },
 		loadLabels: () => { throw new Error('unused'); },
 		messengerGetter: createMessengerGetter().messengerGetter,
 		renderConnectedState: () => {},
 		renderDisconnectedState: (message) => { renders.push(message); },
 		renderSetupNeededState: () => {},
-		setAuthStatus: (value) => { authStatus = value; },
+		setAuthStatus: (value) => { account = value; },
 		syncThreadsFromGoogle: () => { throw new Error('unused'); },
 		threadUpdatesConnection,
 		updateUiWithThreadsFromServer: () => { throw new Error('unused'); },
@@ -175,7 +189,6 @@ test('disconnectGmail clears the local auth session and renders the disconnected
 	const result = await controller.disconnectGmail();
 
 	assert.deepEqual(result, { ok: true });
-	assert.equal(authStatus.connected, false);
-	assert.equal(authStatus.emailAddress, null);
+	assert.deepEqual(account, { kind: 'disconnected' });
 	assert.deepEqual(renders, ['disconnectRequest', 'disconnectThreadUpdates', 'Gmail disconnected.']);
 });

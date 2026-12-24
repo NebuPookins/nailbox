@@ -1,3 +1,4 @@
+import {readFile} from 'node:fs/promises';
 import util from 'util';
 
 import type {Application, Request, Response} from 'express';
@@ -27,7 +28,14 @@ function getSetupViewModel(config: AppConfig, req: Request, notice?: PageNotice)
 }
 
 export default function registerSetupRoutes(app: Application, dependencies: any): void {
-	const {config, logger, saveConfig} = dependencies;
+	const {config, logger, saveConfig, assets = frontendAssetService} = dependencies;
+
+	// Served from the root, not /public/assets, so that its scope is the whole
+	// site. Its URL never changes, so browsers must revalidate it.
+	app.get('/service-worker.js', async function(req: Request, res: Response) {
+		const script = await readFile(assets.assetFile('service_worker.ts'), 'utf8');
+		res.set('Cache-Control', 'no-cache').type('text/javascript').send(script);
+	});
 
 	app.get('/', function(req: Request, res: Response) {
 		if (isGoogleOAuthConfigured(config)) {

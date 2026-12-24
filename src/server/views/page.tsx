@@ -30,6 +30,9 @@ export function Head({ title, stylesheetPath }: { title: string; stylesheetPath:
 			<title>{title}</title>
 			<link rel="stylesheet" href={stylesheetPath} />
 			<link rel="icon" type="image/png" href="/public/favicon.png" />
+			<link rel="manifest" href="/public/app.webmanifest" />
+			<link rel="apple-touch-icon" href="/public/apple-touch-icon.png" />
+			<meta name="apple-mobile-web-app-title" content="Nailbox" />
 		</head>
 	);
 }

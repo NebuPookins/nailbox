@@ -24,7 +24,7 @@ import { parseWithReadability } from './readability_parser.js';
 import { readerViewFor } from './reader_view.js';
 import { remoteContentFor as remoteContentForMessage, senderToTrustFor } from './image_trust.js';
 import { RENDER_MODES, type RenderMode, type SenderRenderModes, type TrustedImageSenders } from '../server/types/config.js';
-import { renderModeFor, senderKeyOf } from './render_mode.js';
+import { pickRenderMode, renderModeFor, withPicks, type SenderModePick } from './render_mode.js';
 
 
 interface ThreadViewerState {
@@ -692,6 +692,9 @@ interface MountThreadViewerIslandDeps {
 	loadTrustedImageSenders: () => Promise<TrustedImageSenders>;
 	saveTrustedImageSender: (senderEmail: string) => Promise<void>;
 	summarizeMessage: (threadId: string, messageId: string) => Promise<EmailSummaryDto>;
+	/** Says so and returns true if nothing can be changed for being offline. */
+	refuseWhileOffline: () => boolean;
+	isOffline: () => boolean;
 }
 
 export interface ThreadViewerAdapter {
@@ -735,11 +738,15 @@ export function mountThreadViewerIsland({
 	loadTrustedImageSenders,
 	saveTrustedImageSender,
 	summarizeMessage,
+	refuseWhileOffline,
+	isOffline,
 }: MountThreadViewerIslandDeps) {
 	const root = createRoot(container);
 
 	// True while a reply is being sent, so Reply all can't be triggered twice.
 	let replySending = false;
+	// So that a load doesn't undo what was picked after it was asked for.
+	let renderModePicks: readonly SenderModePick[] = [];
 	let state: ThreadViewerState = emptyThreadState({ senderRenderModes: null, trustedImageSenders: [] });
 
 	function seen(): SeenThread | null {
@@ -779,12 +786,15 @@ export function mountThreadViewerIsland({
 					return remoteContentForMessage(state.trustedImageSenders, state.remoteContentAllowedFor, message);
 				}}
 				onRenderModeChange={function(message, mode) {
-					const senderKey = senderKeyOf(message.from);
-					if (senderKey === undefined) {
-						state.messageRenderModes = { ...state.messageRenderModes, [message.messageId]: mode };
-					} else {
-						state.senderRenderModes = { ...state.senderRenderModes, [senderKey]: mode };
-						saveSenderRenderMode(senderKey, mode).catch(reportError);
+					const { toSave, ...choices } = pickRenderMode(
+						{ senderModes: state.senderRenderModes, messageModes: state.messageRenderModes },
+						state.messages, message, mode, isOffline(),
+					);
+					state.senderRenderModes = choices.senderModes;
+					state.messageRenderModes = choices.messageModes;
+					if (toSave !== null) {
+						renderModePicks = [...renderModePicks, toSave];
+						saveSenderRenderMode(toSave.senderKey, toSave.mode).catch(reportError);
 					}
 					render();
 				}}
@@ -793,12 +803,15 @@ export function mountThreadViewerIsland({
 					render();
 				}}
 				onAlwaysLoadImages={function(senderKey) {
+					if (refuseWhileOffline()) {
+						return;
+					}
 					state.trustedImageSenders = [...state.trustedImageSenders, senderKey];
 					saveTrustedImageSender(senderKey).catch(reportError);
 					render();
 				}}
 				onSummarizeMessage={function(messageId) {
-					if (state.threadId === null) return;
+					if (state.threadId === null || refuseWhileOffline()) return;
 					state.summarizingMessageIds = new Set([...state.summarizingMessageIds, messageId]);
 					render();
 					summarizeMessage(state.threadId, messageId).then(function(summary) {
@@ -899,12 +912,34 @@ export function mountThreadViewerIsland({
 
 	render();
 
-	// Loaded once; afterwards this island's own copy is kept current. Failure just leaves images blocked.
-	loadTrustedImageSenders().then(function(senders) {
-		// Merged, not assigned: the user may have trusted a sender while this was loading.
+	// Merged, not assigned: the user may have trusted a sender while this was loading.
+	function addTrustedImageSenders(senders: TrustedImageSenders): void {
 		state.trustedImageSenders = [...new Set([...senders, ...state.trustedImageSenders])];
 		render();
-	}).catch(reportError);
+	}
+
+	/** What was saved on the device, until the server has been asked. */
+	function restoreSettings({ senderRenderModes, trustedImageSenders }: {
+		senderRenderModes: SenderRenderModes | null;
+		trustedImageSenders: TrustedImageSenders | null;
+	}): void {
+		state.senderRenderModes ??= senderRenderModes;
+		addTrustedImageSenders(trustedImageSenders ?? []);
+	}
+
+	function loadRenderModes(): Promise<void> {
+		const pickedBefore = renderModePicks.length;
+		return loadSenderRenderModes().then(function(modes) {
+			state.senderRenderModes = withPicks(modes, renderModePicks.slice(pickedBefore));
+			render();
+		});
+	}
+
+	// Failing to load the trusted senders just leaves images blocked.
+	function reloadSettings(): void {
+		loadTrustedImageSenders().then(addTrustedImageSenders).catch(reportError);
+		loadRenderModes().catch(reportError);
+	}
 
 	function open(threadSummary: ThreadSummaryInput): ThreadViewerAdapter {
 		state = {
@@ -918,11 +953,8 @@ export function mountThreadViewerIsland({
 		render();
 		// Loaded once; afterwards this island's own copy is kept current as modes are picked.
 		if (state.senderRenderModes === null) {
-			loadSenderRenderModes().then(function(modes) {
-				state.senderRenderModes = modes;
-				render();
-			}).catch(function(error: Error) {
-				state.senderRenderModes = {};
+			loadRenderModes().catch(function(error: Error) {
+				state.senderRenderModes ??= {};
 				render();
 				reportError(error);
 			});
@@ -993,5 +1025,5 @@ export function mountThreadViewerIsland({
 		render();
 	}
 
-	return { open, getThreadId, getSeen: seen, isInInbox, clear };
+	return { open, getThreadId, getSeen: seen, isInInbox, clear, restoreSettings, reloadSettings };
 }
