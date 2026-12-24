@@ -7,7 +7,7 @@ import { UNMONITORED } from './support/unmonitored.js';
 import { seenInViewer } from '../src/frontend/seen_thread.js';
 import { seenOf, shownThreadOf, updatedView } from '../src/frontend/thread_view_update.js';
 import { message, threadData } from './support/thread_data_fixtures.js';
-import { createThreadActionController } from '../src/frontend/thread_action_controller.js';
+import { createThreadActionController } from './support/action_controller.js';
 import { createThreadListStore } from '../src/frontend/thread_list_store.js';
 import { createThreadViewerController } from '../src/frontend/thread_viewer_controller.js';
 import { mailboxView } from '../src/shared/mailbox.js';
@@ -47,7 +47,7 @@ function client(t, respond = () => ({ status: 200, body: {} }), facts = FACTS) {
 		threadList,
 		appApi,
 		messengerGetter,
-		controller: createThreadActionController({ appApi, messengerGetter, threadList, isOffline: () => false, refuseWhileOffline: () => false }),
+		controller: createThreadActionController({ appApi, messengerGetter, threadList, refreshThreadList: () => {}, isOffline: () => false, refuseWhileOffline: () => false }),
 		shown: () => [...new Set(rowIds(mailboxView(threadList.mailbox(), NOW, 10)))].toSorted(),
 		last: () => announcements.at(-1),
 	};
@@ -64,6 +64,20 @@ test('a refused action brings the row back and shows why', async (t) => {
 	assert.deepEqual(app.shown(), ['a', 'g']);
 	assert.equal(app.last().type, 'error');
 	assert.equal(app.last().message, REFUSAL.humanErrorMessage);
+});
+
+test('a late-safe request says which messages the user saw', async (t) => {
+	const app = client(t, () => ({ status: 200, body: { addedLabelIds: [] } }));
+
+	await app.controller.setStarred({ threadId: 'a', starred: true });
+	await app.controller.markNoReplyNeeded({ threadId: 'a' });
+	await app.controller.moveThreadToLabel('a', 'Label_1', app.controller.seenInList('a'));
+
+	assert.deepEqual(app.requests.map((request) => request.body), [
+		{ seenMessageIds: ['m-a'] },
+		{ seenMessageIds: ['m-a'] },
+		{ labelId: 'Label_1', seenMessageIds: ['m-a'], sawLabel: false },
+	]);
 });
 
 test('nothing is sent for a thread the client has seen nothing of', async (t) => {

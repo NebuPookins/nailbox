@@ -1,4 +1,5 @@
 /** The ids of bundles, which the client generates so it can show a new bundle at once. */
+import {randomHex} from './random_hex.js';
 
 const BUNDLE_ID_BYTES = 8;
 
@@ -11,6 +12,5 @@ export function isBundleId(value: unknown): value is string {
 
 /** A new random id. */
 export function newBundleId(): string {
-	const bytes = globalThis.crypto.getRandomValues(new Uint8Array(BUNDLE_ID_BYTES));
-	return 'bnd_' + Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+	return 'bnd_' + randomHex(BUNDLE_ID_BYTES);
 }

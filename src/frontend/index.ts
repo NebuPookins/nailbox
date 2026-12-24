@@ -7,6 +7,7 @@ import { mountGroupingRulesDebugIsland } from './grouping_rules_debug_island.js'
 import { mountLabelPickerIsland } from './label_picker_island.js';
 import { mountLaterPickerIsland } from './later_picker_island.js';
 import { mountSenderRuleIsland, type SenderRuleIsland } from './sender_rule_island.js';
+import { mountWaitingChangesIsland, type WaitingChangesIsland } from './waiting_changes_island.js';
 import { mountThreadListIsland } from './thread_list_island.js';
 import { mountThreadViewerIsland } from './thread_viewer_island.js';
 import type { ThreadViewerAdapter } from './thread_viewer_island.js';
@@ -48,7 +49,7 @@ export function mountSenderRulePicker({ container, api, showModal, hideModal, on
 }
 
 interface FrontendApi {
-	createAppApi(connection: ApiConnection): AppApi;
+	createAppApi(connection: ApiConnection, account?: string | null): AppApi;
 	createGroupingRulesApi(connection: ApiConnection): GroupingRulesApi;
 	mountAuthShellIsland(opts: {
 		statusContainer: Element;
@@ -63,6 +64,7 @@ interface FrontendApi {
 		showThreadListState(isEmpty: boolean): void;
 		setSetupNeeded(message?: string | null): void;
 		setUnreachable(): void;
+		setSignInExpired(signInExpired: boolean): void;
 	};
 	mountGroupingRulesIsland(opts: {
 		api: GroupingRulesApi;
@@ -115,6 +117,7 @@ interface FrontendApi {
 		hideModal: () => void;
 		onSaved: () => void;
 	}): SenderRuleIsland;
+	mountWaitingChangesIsland(opts: { container: Element; onUndo: (id: string) => void }): WaitingChangesIsland;
 	mountThreadListIsland(opts: {
 		container: Element;
 		onAddSenderRule: (senderEmail: string) => void;
@@ -133,7 +136,6 @@ interface FrontendApi {
 		onOpenThread: (payload: ThreadOpenPayload) => void;
 		onSetStarred: (payload: SetStarredPayload) => void;
 		onUngroup: (bundleId: string) => void;
-		refuseWhileOffline: () => boolean;
 	}): {
 		setView(view: ThreadListView, pendingStarThreadIds: ReadonlySet<string>, animateRemovals: boolean): void;
 		setLabels(labels: Array<{ id: string; name: string }>): void;
@@ -146,7 +148,7 @@ interface FrontendApi {
 		onArchiveThread: (opts: { threadId: string | null; seen: SeenThread | null; hideModal: () => void }) => Promise<void>;
 		onDeleteThread: (opts: { threadId: string | null; seen: SeenThread | null; hideModal: () => void }) => Promise<void>;
 		onMarkThreadAsSpam: (opts: { threadId: string | null; seen: SeenThread | null; hideModal: () => void }) => Promise<void>;
-		onNotARealReply: (opts: { threadId: string | null; hideModal: () => void }) => Promise<void>;
+		onNotARealReply: (opts: { threadId: string | null; seen: SeenThread | null; replyMessageIds: readonly string[]; hideModal: () => void }) => Promise<void>;
 		onDownloadAttachment: (opts: { messageId: string; attachmentId: string; attachmentName: string }) => Promise<void>;
 		onOpenLabelPicker: (opts: { threadId: string | null; subject: string; seen: SeenThread | null; hideThreadViewer: () => void }) => void;
 		onOpenLaterPicker: (opts: { threadId: string | null; subject: string; seen: SeenThread | null; hideModal: () => void }) => void;
@@ -184,6 +186,7 @@ const frontendApi: FrontendApi = {
 	mountSenderRulePicker,
 	mountThreadListIsland,
 	mountThreadViewerIsland,
+	mountWaitingChangesIsland,
 };
 
 export default frontendApi;

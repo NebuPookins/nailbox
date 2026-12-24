@@ -130,9 +130,18 @@ function bundleApp() {
 	const app = createFakeApp();
 	const bundles = new BundleData({});
 	bundles.save = async () => {};
-	registerBundleRoutes(app, {bundles, logger: {error() {}, info() {}}});
+	const evicted = new Set();
+	const threadRepository = {readSummary: async (threadId) => (evicted.has(threadId) ? undefined : {labelIds: ['INBOX']})};
+	registerBundleRoutes(app, {bundles, threadRepository, logger: {error() {}, info() {}}});
 	return {
 		bundles,
+		/** Threads that are no longer cached. */
+		evicted,
+		async update(bundleId, body) {
+			const res = createFakeResponse();
+			await findHandler(app, 'PUT', '/api/bundles/:bundleId')({params: {bundleId}, body}, res);
+			return res;
+		},
 		async create(body) {
 			const res = createFakeResponse();
 			await findHandler(app, 'POST', '/api/bundles')({body}, res);
@@ -197,4 +206,83 @@ test('create bundle rejects a malformed bundleId', async () => {
 		assert.equal(res.statusCode, 400, JSON.stringify(bundleId));
 		assert.deepEqual(app.bundles.listBundles(), []);
 	}
+});
+
+/** Archive all or Label all of two threads, of which "two" is already out of the inbox. */
+async function removeWithOneAlreadyOut(path, body) {
+	const app = createFakeApp();
+	const modified = [];
+	const bundles = new BundleData({});
+	bundles.save = async () => {};
+	registerBundleRoutes(app, {
+		bundles,
+		logger: {error() {}, info() {}},
+		threadRepository: {readSummary: async () => undefined, deleteThread: async () => true},
+		threadService: {isThreadAwaitingReply: async () => false},
+		async withGmailApi(_res, callback) {
+			return callback(async ({method, path: requested, json}) => {
+				if (method === undefined) {
+					return {messages: [{id: 'm1', labelIds: requested.includes('two') ? ['SENT'] : ['INBOX']}]};
+				}
+				modified.push([requested, json]);
+				return {};
+			});
+		},
+	});
+	const res = createFakeResponse();
+	await findHandler(app, 'POST', path)({params: {bundleId: 'g'}, body: {...body, seenMessageIdsByThreadId: {one: ['m1'], two: ['m1']}}}, res);
+	return {res, modified};
+}
+
+test('Label all labels a thread that has already left the inbox, and says it had', async () => {
+	const {res, modified} = await removeWithOneAlreadyOut('/api/bundles/:bundleId/label', {labelId: 'Label_1'});
+
+	assert.deepEqual(modified.map(([path]) => path).toSorted(), ['/threads/one/modify', '/threads/two/modify']);
+	assert.ok(modified.every(([, json]) => json.addLabelIds.includes('Label_1')));
+	assert.deepEqual(res.body.threadIds, ['one', 'two']);
+	assert.deepEqual(res.body.alreadyOutThreadIds, ['two']);
+});
+
+test('Archive all says which threads had already left the inbox', async () => {
+	const {res, modified} = await removeWithOneAlreadyOut('/api/bundles/:bundleId/archive', {});
+
+	assert.deepEqual(modified.map(([path]) => path), ['/threads/one/modify']);
+	assert.deepEqual(res.body.threadIds, ['one', 'two']);
+	assert.deepEqual(res.body.alreadyOutThreadIds, ['two']);
+});
+
+test('create bundle leaves out threads that are no longer cached, also when repeated', async () => {
+	const app = bundleApp();
+	app.evicted.add('two');
+	const body = {bundleId: BUNDLE_ID, threadIds: ['one', 'two', 'three']};
+
+	const first = await app.create(body);
+	app.evicted.add('three');
+	const second = await app.create(body);
+
+	assert.equal(first.statusCode, 201);
+	assert.equal(second.statusCode, 200);
+	assert.deepEqual(app.bundles.getBundle(BUNDLE_ID).threadIds, ['one', 'three']);
+});
+
+test('create bundle creates nothing, and succeeds, when fewer than 2 threads are still cached', async () => {
+	const app = bundleApp();
+	app.evicted.add('two');
+
+	for (const res of [await app.create({bundleId: BUNDLE_ID, threadIds: ['one', 'two']}), await app.create({bundleId: BUNDLE_ID, threadIds: ['one', 'two']})]) {
+		assert.equal(res.statusCode, 200);
+	}
+
+	assert.deepEqual(app.bundles.listBundles(), []);
+});
+
+test('a later edit of a bundle that was not created makes it of the threads there are', async () => {
+	const app = bundleApp();
+	app.evicted.add('two');
+	await app.create({bundleId: BUNDLE_ID, threadIds: ['one', 'two']});
+
+	const res = await app.update(BUNDLE_ID, {threadIds: ['one', 'two', 'three']});
+
+	assert.equal(res.statusCode, 200);
+	assert.deepEqual(app.bundles.getBundle(BUNDLE_ID).threadIds, ['one', 'three']);
 });

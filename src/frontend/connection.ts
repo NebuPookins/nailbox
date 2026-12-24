@@ -118,10 +118,11 @@ export function whenBackOnline(connection: Pick<Connection, 'subscribe'>, {now, 
 		}
 		isScheduled = true;
 		// Never at once, as this is called from within the request that got through.
+		// Nor later than the interval, even after the clock is set back.
 		setTimer(() => {
 			isScheduled = false;
 			lastRunAt = now();
 			run();
-		}, Math.max(0, lastRunAt + MIN_RECONNECT_INTERVAL_MS - now()));
+		}, Math.min(MIN_RECONNECT_INTERVAL_MS, Math.max(0, lastRunAt + MIN_RECONNECT_INTERVAL_MS - now())));
 	});
 }

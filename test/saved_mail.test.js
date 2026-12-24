@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createSavedMail } from '../src/frontend/saved_mail.js';
+import { createSavedMail, createStoredEraseMarker } from '../src/frontend/saved_mail.js';
 import { memoryStorage } from './support/memory_storage.js';
 import { threadData } from './support/thread_data_fixtures.js';
 import { mailbox, NOW, thread } from './support/mailbox_fixtures.js';
@@ -90,7 +90,7 @@ test('a record that does not fit is dropped as if never saved', async (t) => {
 	assert.equal(await saved.readSetting('labels'), null);
 	assert.deepEqual([...(await saved.threads.index()).keys()], ['b']);
 	assert.equal(await saved.threads.read('b'), null);
-	assert.deepEqual([...storage.stores.values()].map((records) => records.size), [0, 0, 0, 0]);
+	assert.deepEqual([...storage.stores.values()].map((records) => records.size), [0, 0, 0, 0, 0]);
 });
 
 test('erasing also beats what was asked to be saved before it', async (t) => {
@@ -213,8 +213,8 @@ function page(storage, eraseMarker) {
 }
 
 function marker() {
-	let isPending = false;
-	return { isPending: () => isPending, setPending: (pending) => { isPending = pending; } };
+	let scope = null;
+	return { pending: () => scope, setPending: (next) => { scope = next; } };
 }
 
 test('erasing reports whether it worked', async (t) => {
@@ -299,4 +299,60 @@ test('saved mail whose owner cannot be read is no longer given out, which is not
 	assert.equal(await saved.claim('me@example.com'), true);
 	storage.fail = new Set();
 	assert.equal(await saved.readMailbox(), null);
+});
+
+/** localStorage holding these entries. */
+function localEntries(entries = {}) {
+	const values = new Map(Object.entries(entries));
+	return { getItem: (key) => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: (key) => values.delete(key) };
+}
+
+test('mail whose owner cannot be read is erased at the next launch, but the waiting actions are kept', async (t) => {
+	quiet(t);
+	const storage = memoryStorage();
+	const local = localEntries();
+	const stored = () => createStoredEraseMarker(() => local, 'erase');
+	const first = page(storage, stored());
+	first.saveSetting('labels', []);
+	await first.queue.put('one', { id: 'one' });
+	storage.fail = new Set(['get']);
+	await first.claim('me@example.com');
+	storage.fail = new Set();
+
+	assert.equal(await first.readSetting('labels'), null);
+	assert.deepEqual(await first.queue.read(), [['one', { id: 'one' }]]);
+	assert.equal(await first.queue.put('two', { id: 'two' }), true);
+
+	const second = page(storage, stored());
+	assert.deepEqual((await second.queue.read()).map(([id]) => id), ['one', 'two']);
+	assert.equal(await second.readSetting('labels'), null);
+	assert.equal(storage.stores.get('settings').size, 0);
+});
+
+test('while everything is still to be erased, a waiting action is not reported as saved', async (t) => {
+	quiet(t);
+	const storage = memoryStorage();
+	const eraseMarker = marker();
+	const saved = page(storage, eraseMarker);
+	storage.fail = new Set(['clear']);
+	const erasing = saved.erase();
+
+	const put = saved.queue.put('one', { id: 'one' });
+	const update = saved.queue.update('one', () => ({ id: 'one' }));
+
+	assert.equal(await erasing, false);
+	assert.equal(await put, false);
+	assert.equal(await update, false);
+	assert.equal(await saved.queue.read(), null);
+});
+
+test('an erasure owed by an older version covers the waiting actions too', async (t) => {
+	quiet(t);
+	const storage = memoryStorage();
+	await page(storage, marker()).queue.put('one', { id: 'one' });
+
+	const local = localEntries({ erase: 'yes' });
+	const saved = page(storage, createStoredEraseMarker(() => local, 'erase'));
+
+	assert.deepEqual(await saved.queue.read(), []);
 });

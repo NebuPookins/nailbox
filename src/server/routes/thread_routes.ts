@@ -12,6 +12,7 @@ import {
 	normalizeSenderRenderModeDto,
 	normalizeTrustedImageSenderDto,
 } from '../validation/contracts.js';
+import {sendRouteError} from './route_errors.js';
 import {summarizeWithAnthropic, SummaryProviderError} from '../services/anthropic_summary_service.js';
 import type {ListedThreadMessageDto, ThreadMessageDto} from '../types/thread.js';
 import type {PersonDto} from '../../shared/types/thread.js';
@@ -212,13 +213,7 @@ export default function registerThreadRoutes(app: Application, dependencies: any
 			notifyThreadsChanged?.('thread-hidden');
 			res.sendStatus(200);
 		} catch (error) {
-			const err = error as Error & {code?: string};
-			if (err.code === 'INVALID_CONTRACT') {
-				res.status(400).send({humanErrorMessage: err.message});
-				return;
-			}
-			logger.error(util.format('Failed to save hideUntils: %j', error));
-			res.sendStatus(500);
+			sendRouteError(res, error, logger, `hide thread ${threadId} with ${JSON.stringify(req.body)}`);
 		}
 	});
 

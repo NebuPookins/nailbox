@@ -1,10 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import {
-	createThreadActionController,
-	filterSelectableLabels,
-} from '../src/frontend/thread_action_controller.js';
+import { filterSelectableLabels } from '../src/frontend/thread_action_controller.js';
+import { createThreadActionController } from './support/action_controller.js';
 import { createThreadListStore } from '../src/frontend/thread_list_store.js';
 import { mailboxView } from '../src/shared/mailbox.js';
 import { bundle, mailbox, NOW, rowIds, thread } from './support/mailbox_fixtures.js';
@@ -468,7 +466,7 @@ test('clicking the Undo of an archived bundle replaces that announcement\'s acti
 		refuseWhileOffline: () => false,
 		threadList,
 		appApi: {
-			async archiveBundle() { return { ok: true, value: { threadIds: ['t1', 't2'], skippedThreadIds: [], failedThreadIds: [] } }; },
+			async archiveBundle() { return { ok: true, value: { threadIds: ['t1', 't2'], skippedThreadIds: [], failedThreadIds: [], retryableThreadIds: [], alreadyOutThreadIds: [] } }; },
 			async unarchiveThread() { return { ok: true, value: {} }; },
 		},
 		messengerGetter,
@@ -518,7 +516,7 @@ test('"Not a real reply" Undo makes the same messages count again', async () => 
 	};
 	const controller = createThreadActionController({ isOffline: () => false, refuseWhileOffline: () => false, appApi, messengerGetter, threadList, forgetThreadData: () => {} });
 
-	await controller.markNotARealReply('abc123');
+	await controller.markNotARealReply('abc123', ['r1']);
 	await events.findLast((event) => event.action).action.onClick();
 
 	assert.deepEqual(undone, [['abc123', ['r1', 'r2']]]);
@@ -593,7 +591,7 @@ test('a bundle Undo that fails part way keeps only the threads it restored', asy
 		threadList,
 		messengerGetter,
 		appApi: {
-			async archiveBundle() { return { ok: true, value: { threadIds: ['t1', 't2'], skippedThreadIds: [], failedThreadIds: [] } }; },
+			async archiveBundle() { return { ok: true, value: { threadIds: ['t1', 't2'], skippedThreadIds: [], failedThreadIds: [], retryableThreadIds: [], alreadyOutThreadIds: [] } }; },
 			async unarchiveThread(threadId) {
 				return threadId === 't1' ? { ok: true, value: null } : { ok: false, error: new Error('no') };
 			},
@@ -749,7 +747,7 @@ test('the thread\'s downloaded copy is dropped once a reply is marked not real, 
 		appApi, messengerGetter, threadList, forgetThreadData: (threadId) => forgotten.push(threadId),
 	});
 
-	await controller.markNotARealReply('abc123');
+	await controller.markNotARealReply('abc123', ['r1']);
 	assert.deepEqual(forgotten, ['abc123']);
 	await undoOf(events).onClick();
 
@@ -766,7 +764,7 @@ test('the downloaded copy is kept when marking a reply as not real fails', async
 		appApi, messengerGetter, threadList, forgetThreadData: () => assert.fail('nothing changed'),
 	});
 
-	const result = await controller.markNotARealReply('abc123');
+	const result = await controller.markNotARealReply('abc123', ['r1']);
 
 	assert.equal(result.ok, false);
 });

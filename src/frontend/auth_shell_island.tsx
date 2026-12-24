@@ -7,10 +7,21 @@ interface AuthState {
 	type: AuthStateType;
 	message: string | null;
 	emailAddress: string | null;
+	/** Shown above whatever else, the list included. */
+	signInExpired: boolean;
 }
 
 interface StatusBannerProps {
 	state: AuthState;
+}
+
+function SignInExpired() {
+	return (
+		<div className="alert alert-warning" role="alert">
+			Google sign-in has expired. Changes you make are kept on this device, and sent once you sign in again.{' '}
+			<a className="alert-link" href="/auth/google/start">Sign in with Google</a>
+		</div>
+	);
 }
 
 function StatusBanner({ state }: StatusBannerProps) {
@@ -122,10 +133,15 @@ interface AuthShellIslandDeps {
 export function mountAuthShellIsland({ statusContainer, authControlsContainer, onDisconnect, onRefreshNow }: AuthShellIslandDeps) {
 	const statusRoot = createRoot(statusContainer);
 	const authControlsRoot = createRoot(authControlsContainer);
-	const state: AuthState = { type: 'connected-loading', message: null, emailAddress: null };
+	const state: AuthState = { type: 'connected-loading', message: null, emailAddress: null, signInExpired: false };
 
 	function renderAll() {
-		statusRoot.render(<StatusBanner state={state} />);
+		statusRoot.render(
+			<>
+				{state.signInExpired && <SignInExpired />}
+				<StatusBanner state={state} />
+			</>
+		);
 		authControlsRoot.render(
 			<AuthControls
 				state={state}
@@ -144,6 +160,12 @@ export function mountAuthShellIsland({ statusContainer, authControlsContainer, o
 	}
 
 	return {
+		setSignInExpired(signInExpired: boolean) {
+			if (state.signInExpired !== signInExpired) {
+				state.signInExpired = signInExpired;
+				renderAll();
+			}
+		},
 		setUnreachable() {
 			state.type = 'unreachable';
 			state.message = null;

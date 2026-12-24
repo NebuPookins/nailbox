@@ -82,3 +82,20 @@ test('coming back online is acted on at once the first time, and then not more o
 	assert.equal(runs, 1);
 	assert.deepEqual(delays, [0, MIN_RECONNECT_INTERVAL_MS - 1000]);
 });
+
+test('a clock set back does not delay what follows reconnecting', () => {
+	let time = 1_000_000;
+	let listener;
+	const delays = [];
+	whenBackOnline({ subscribe: (subscriber) => { listener = subscriber; return () => {}; } }, {
+		now: () => time,
+		setTimer: (callback, delayMs) => { delays.push(delayMs); callback(); },
+		run: () => {},
+	});
+	listener({ kind: 'online' }, { kind: 'offline', since: 0 });
+	time -= 3_600_000;
+
+	listener({ kind: 'online' }, { kind: 'offline', since: 0 });
+
+	assert.equal(delays[1], MIN_RECONNECT_INTERVAL_MS);
+});

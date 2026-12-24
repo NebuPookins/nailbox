@@ -2,7 +2,8 @@
 import {STORE_NAMES, type MailStorage, type StoreName} from './storage.js';
 
 const DATABASE_NAME = 'nailbox-mail';
-const VERSION = 1;
+/** 2 added the queue store. A tab with an older version closes its connection, see onversionchange. */
+const VERSION = 2;
 /** Safari can leave a request unanswered for ever, which would stall all that waits for it. */
 const TIME_LIMIT_MS = 5_000;
 
@@ -131,8 +132,8 @@ export function createIndexedDbStorage(factory: IDBFactory): MailStorage {
 				}
 			};
 		})),
-		clear: () => transact(STORE_NAMES, 'readwrite', async (transaction) => {
-			STORE_NAMES.forEach((name) => transaction.objectStore(name).clear());
+		clear: (stores) => transact(stores, 'readwrite', async (transaction) => {
+			stores.forEach((name) => transaction.objectStore(name).clear());
 		}),
 	};
 }

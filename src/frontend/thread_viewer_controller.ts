@@ -82,7 +82,7 @@ interface ThreadActionController {
 	deleteThread(threadId: string, seen: SeenThread | null): Promise<{ ok: boolean; reason?: string } | undefined>;
 	archiveThread(threadId: string, seen: SeenThread | null): Promise<{ ok: boolean; reason?: string } | undefined>;
 	markThreadAsSpam(threadId: string, seen: SeenThread | null): Promise<{ ok: boolean; reason?: string } | undefined>;
-	markNotARealReply(threadId: string): Promise<{ ok: boolean; reason?: string } | undefined>;
+	markNotARealReply(threadId: string, replyMessageIds: readonly string[], seen: SeenThread | null): Promise<{ ok: boolean; reason?: string } | undefined>;
 }
 
 import { type Rfc2822Payload } from './api.js';
@@ -219,8 +219,7 @@ export function createThreadViewerController({
 				// The action removes the row right away, so close the modal now rather than after the
 				// server responds; a failure brings the row back and is reported through the messenger.
 				const pending = action(options);
-				// Offline the action is refused, so the thread stays open.
-				if (!isOffline() && !keepOpen(options)) {
+				if (!keepOpen(options)) {
 					options.hideModal();
 				}
 				return await pending;
@@ -368,8 +367,8 @@ export function createThreadViewerController({
 			'mark-spam-failed'
 		),
 
-		markCurrentThreadAsNotARealReply: runCurrentThreadAction(
-			({ threadId }) => threadActionController.markNotARealReply(threadId ?? ''),
+		markCurrentThreadAsNotARealReply: runCurrentThreadAction<SeenThreadWithModal & { replyMessageIds: readonly string[] }>(
+			({ threadId, replyMessageIds, seen }) => threadActionController.markNotARealReply(threadId ?? '', replyMessageIds, seen),
 			'not-a-real-reply-failed'
 		),
 
@@ -380,9 +379,6 @@ export function createThreadViewerController({
 		showLaterPicker(options: ShowLaterPickerOptions) {
 			if (!options.threadId) {
 				messengerGetter().error('Missing thread id.');
-				return false;
-			}
-			if (refuseWhileOffline()) {
 				return false;
 			}
 			options.hideModal();

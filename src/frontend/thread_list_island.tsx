@@ -103,6 +103,20 @@ function StarredIcon() {
 	return <span className="bi bi-star-fill starred-icon" title="Starred" aria-label="Starred" style={STAR_STYLE}></span>;
 }
 
+/**
+ * A row that is animating out takes no input: its buttons are still on screen,
+ * and another tap on them would act again. inert stops the pointer and the
+ * keyboard; the capture handler also stops clicks made by scripts.
+ */
+export function leavingRowProps(isRemoving: boolean): Pick<React.HTMLAttributes<HTMLElement>, 'inert' | 'onClickCapture'> {
+	return isRemoving ? { inert: true, onClickCapture: ignoreClick } : {};
+}
+
+function ignoreClick(e: React.MouseEvent): void {
+	e.preventDefault();
+	e.stopPropagation();
+}
+
 interface ThreadRowProps {
 	thread: ThreadSummaryDto;
 	labels: LabelInfo[];
@@ -195,6 +209,7 @@ function ThreadRow({ thread, labels, starPending, isRemoving, showNoReplyNeeded,
 			className={'thread visibility-' + (thread.visibility || '')}
 			data-thread-id={thread.threadId}
 			onClick={handleRowClick}
+			{...leavingRowProps(isRemoving)}
 		>
 			<div className="row">
 				<div className="col-10">
@@ -377,6 +392,7 @@ function BundleRow({ bundle, isExpanded, isRemoving, children, showCheckbox, isS
 			className={'thread bundle visibility-' + (bundle.visibility || '')}
 			data-bundle-id={bundle.bundleId}
 			onClick={handleRowClick}
+			{...leavingRowProps(isRemoving)}
 		>
 			<div className="row">
 				<div className="col-10">
@@ -563,10 +579,9 @@ interface ThreadListAppProps {
 	onOpenLabelPickerForBundle: (payload: BundleLaterPickerPayload) => void;
 	onUngroup: (bundleId: string) => void;
 	onDebugGrouping: (item: ThreadRowItem) => void;
-	refuseWhileOffline: () => boolean;
 }
 
-function ThreadListApp({ groups, labels, pendingStarThreadIds, removingThreadIds, removingBundleIds, onAddSenderRule, onArchive, onDelete, onMarkSpam, onNoReplyNeeded, onOpenLaterPicker, onOpenLabelPicker, onOpenThread, onSetStarred, onCreateBundle, onEditBundle, onArchiveBundle, onOpenLaterPickerForBundle, onOpenLabelPickerForBundle, onUngroup, onDebugGrouping, refuseWhileOffline }: ThreadListAppProps) {
+function ThreadListApp({ groups, labels, pendingStarThreadIds, removingThreadIds, removingBundleIds, onAddSenderRule, onArchive, onDelete, onMarkSpam, onNoReplyNeeded, onOpenLaterPicker, onOpenLabelPicker, onOpenThread, onSetStarred, onCreateBundle, onEditBundle, onArchiveBundle, onOpenLaterPickerForBundle, onOpenLabelPickerForBundle, onUngroup, onDebugGrouping }: ThreadListAppProps) {
 	const [selectionMode, setSelectionMode] = useState(false);
 	const [selectedThreadIds, setSelectedThreadIds] = useState<Set<string>>(new Set());
 	const [selectedMergeBundleIds, setSelectedMergeBundleIds] = useState<Set<string>>(new Set());
@@ -602,10 +617,6 @@ function ThreadListApp({ groups, labels, pendingStarThreadIds, removingThreadIds
 	}
 
 	function handleBundle() {
-		// Before the selection is dropped, so that it is still there to retry.
-		if (refuseWhileOffline()) {
-			return;
-		}
 		const threadIds = Array.from(selectedThreadIds);
 		const mergeBundleIds = Array.from(selectedMergeBundleIds);
 		setSelectionMode(false);
@@ -835,11 +846,9 @@ interface MountThreadListIslandDeps {
 	onOpenLabelPickerForBundle: (payload: BundleLaterPickerPayload) => void;
 	onUngroup: (bundleId: string) => void;
 	onDebugGrouping: (item: ThreadRowItem) => void;
-	/** Says so and returns true if nothing can be changed for being offline. */
-	refuseWhileOffline: () => boolean;
 }
 
-export function mountThreadListIsland({ container, onAddSenderRule, onArchive, onDelete, onMarkSpam, onNoReplyNeeded, onOpenLaterPicker, onOpenLabelPicker, onOpenThread, onSetStarred, onCreateBundle, onEditBundle, onArchiveBundle, onOpenLaterPickerForBundle, onOpenLabelPickerForBundle, onUngroup, onDebugGrouping, refuseWhileOffline }: MountThreadListIslandDeps) {
+export function mountThreadListIsland({ container, onAddSenderRule, onArchive, onDelete, onMarkSpam, onNoReplyNeeded, onOpenLaterPicker, onOpenLabelPicker, onOpenThread, onSetStarred, onCreateBundle, onEditBundle, onArchiveBundle, onOpenLaterPickerForBundle, onOpenLabelPickerForBundle, onUngroup, onDebugGrouping }: MountThreadListIslandDeps) {
 	const root = createRoot(container);
 	let latestGroups: readonly ThreadGroupDto[] = [];
 	/** Rows that left the latest groups and are still animating out, by animatingRowKey. */
@@ -872,7 +881,6 @@ export function mountThreadListIsland({ container, onAddSenderRule, onArchive, o
 				onOpenLabelPickerForBundle={onOpenLabelPickerForBundle}
 				onUngroup={onUngroup}
 				onDebugGrouping={onDebugGrouping}
-				refuseWhileOffline={refuseWhileOffline}
 			/>
 		);
 	}

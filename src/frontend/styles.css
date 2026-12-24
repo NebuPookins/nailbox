@@ -284,3 +284,29 @@ body.has-status-footer {
 		animation: none;
 	}
 }
+
+/* A comfortable tap target on a phone */
+#waiting-changes-btn,
+.waiting-change-undo {
+	min-height: 44px;
+	min-width: 44px;
+}
+#waiting-changes-btn {
+	padding-inline: 0.25rem;
+	vertical-align: middle;
+}
+.waiting-change {
+	display: flex;
+	align-items: center;
+	gap: 0.75rem;
+	padding-inline: 0;
+}
+.waiting-change-text {
+	flex: 1;
+	/* So that a long subject wraps instead of widening the dialog */
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.waiting-change-done .waiting-change-description {
+	color: var(--bs-secondary-color);
+}

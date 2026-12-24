@@ -490,13 +490,22 @@ export function normalizeSeenMessageIdsDto(value: unknown): {seenMessageIds: str
 	return {seenMessageIds: normalizeSeenIds(value['seenMessageIds'], 'seenMessageIds')};
 }
 
+/** The entries of an object keyed by thread id. The ids end up in Gmail paths and as keys of saved files. */
+function threadEntries(value: unknown, name: string): [string, unknown][] {
+	assertObject(value, name);
+	return Object.entries(value).map(([threadId, entry]) => {
+		if (!isGmailId(threadId)) {
+			throw makeValidationError(`${name} has a key that is not a thread id: ${JSON.stringify(threadId)}`);
+		}
+		return [threadId, entry];
+	});
+}
+
 /** Like normalizeSeenMessageIdsDto, per member of a bundle. */
 export function normalizeBundleSeenMessageIdsDto(value: unknown): {seenByThreadId: ReadonlyMap<string, readonly string[]>} {
 	assertObject(value, 'request body');
-	const byThreadId = value['seenMessageIdsByThreadId'];
-	assertObject(byThreadId, 'seenMessageIdsByThreadId');
 	return {
-		seenByThreadId: new Map(Object.entries(byThreadId).map(([threadId, ids]) => (
+		seenByThreadId: new Map(threadEntries(value['seenMessageIdsByThreadId'], 'seenMessageIdsByThreadId').map(([threadId, ids]) => (
 			[threadId, normalizeSeenIds(ids, `seenMessageIdsByThreadId.${threadId}`)]
 		))),
 	};
@@ -513,9 +522,7 @@ function normalizeSeenThrough(value: unknown, name: string): number {
 /** How far the user had seen into each member of a bundle they are hiding, by threadId. */
 export function normalizeBundleSeenThroughDto(value: unknown): ReadonlyMap<string, number> {
 	assertObject(value, 'hideUntil');
-	const byThreadId = value['seenThroughByThreadId'];
-	assertObject(byThreadId, 'seenThroughByThreadId');
-	return new Map(Object.entries(byThreadId).map(([threadId, time]) => (
+	return new Map(threadEntries(value['seenThroughByThreadId'], 'seenThroughByThreadId').map(([threadId, time]) => (
 		[threadId, normalizeSeenThrough(time, `seenThroughByThreadId.${threadId}`)]
 	)));
 }
@@ -546,7 +553,7 @@ export function normalizeHideUntilDto(value: unknown): HideUntilDto {
 	}
 }
 
-/** The body of POST /api/threads/:threadId/not-a-real-reply/undo. */
+/** The body of POST /api/threads/:threadId/not-a-real-reply and of its undo. */
 export function normalizeMessageIdsDto(value: unknown): {messageIds: string[]} {
 	assertObject(value, 'messageIds');
 	const messageIds = value['messageIds'];
@@ -564,8 +571,13 @@ export function normalizeGmailMoveThreadDto(value: unknown): GmailMoveThreadDto 
 	if (labelId.length === 0) {
 		throw makeValidationError('gmailMoveThread.labelId is required');
 	}
+	const sawLabel = value['sawLabel'];
+	if (sawLabel !== undefined && typeof sawLabel !== 'boolean') {
+		throw makeValidationError('gmailMoveThread.sawLabel must be a boolean when provided');
+	}
 	return {
 		labelId,
+		...(sawLabel === undefined ? {} : {sawLabel}),
 	};
 }
 

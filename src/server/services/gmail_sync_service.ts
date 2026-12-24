@@ -65,7 +65,7 @@ export async function refreshSingleThreadFromGmail({
 	threadRepository: Pick<ThreadRepository, 'deleteThread' | 'readDeletionCount' | 'readThreadJson'>;
 	threadService: any;
 	bundles?: any;
-}): Promise<{status: number; changed?: boolean}> {
+}): Promise<{status: number; changed?: boolean; gone?: true}> {
 	const deletionCountAtFetch = threadRepository.readDeletionCount(threadId);
 	try {
 		const gmailThread = await gmailRequest({
@@ -89,6 +89,7 @@ export async function refreshSingleThreadFromGmail({
 			}
 			return {
 				status: deleted ? 200 : 500,
+				gone: true,
 				changed: Boolean(existingThread && Object.keys(existingThread).length > 0),
 			};
 		}

@@ -7,8 +7,6 @@ import util from 'util';
 import {unseenMessageIds, type ListedMessage} from '../domain/unseen_messages.js';
 import {refreshSingleThreadFromGmail} from './gmail_sync_service.js';
 
-export const UNSEEN_MESSAGES_CODE = 'UNSEEN_MESSAGES';
-
 /**
  * Reads the thread from Gmail (not the cache, which may lack a reply that just
  * arrived) and says which of its messages the user hasn't seen. Refusals are

@@ -102,8 +102,23 @@ The browser saves the mail list, the labels and display settings, and the
 threads near the top of each group (up to 50 rows per group) plus those you
 open, up to about 100 MB. At launch the saved mail shows at once and is then
 updated. Without a connection (no signal, or Tailscale off) you can still read
-it, but not change anything: there is no offline archiving, replying and so on.
+it and triage it: archive, delete, report spam, label, hide, star, bundle and
+answer follow-up reminders. Replying, summaries, attachments and changing
+settings need a connection.
 
+Changes are saved on the device and sent, in order, when Nailbox can be
+reached. The line above the list counts those waiting; tap the count to see
+them or to undo one (one that may already have been sent can only be undone if
+it can be reversed).
+
+* Nothing is sent while the app is closed; it is sent the next time it is open.
+* If a reply you haven't seen has arrived by then, the thread isn't archived,
+  deleted or labelled: it comes back, and you are told why. A hidden thread
+  comes back too.
+* Hide times are worked out when you tap, not when the change is sent.
+* If your Google sign-in has expired, changes wait until you sign in again.
+* **Disconnect** loses the changes still waiting, and so does connecting
+  another Gmail account.
 * It is only as fresh as the last time Nailbox was open; nothing is downloaded
   in the background while it is closed.
 * Attachments and images aren't saved.

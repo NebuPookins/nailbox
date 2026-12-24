@@ -12,12 +12,16 @@ export interface GoogleOAuthConfig {
 export interface GoogleAuthStatusDto {
 	configured: boolean;
 	connected: boolean;
+	/** Not connected because Google ended the sign-in; emailAddress is still whose it was. */
+	signInExpired: boolean;
 	emailAddress: string | null;
 	scopes: string[];
 }
 
 export interface GmailMoveThreadDto {
 	labelId: string;
+	/** Whether the thread had the label when the user asked for the move. */
+	sawLabel?: boolean;
 }
 
 /**

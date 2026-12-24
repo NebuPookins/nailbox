@@ -11,7 +11,7 @@ const CONNECTED = { ok: true, value: { configured: true, connected: true, emailA
 const UNREACHABLE = { ok: false, error: Object.assign(new TypeError('Failed to fetch'), { unreachable: true }) };
 const BOOTSTRAP = ['render connected', 'refresh', 'labels'];
 
-function launch(t, { saved = null, status = CONNECTED, disconnect = { ok: true, value: null }, offline = false, erased = true, claimed = true, read = async () => saved, updateUi = async () => {} } = {}) {
+function launch(t, { saved = null, status = CONNECTED, disconnect = { ok: true, value: null }, offline = false, erased = true, claimed = true, waiting = 0, agrees = true, read = async () => saved, updateUi = async () => {} } = {}) {
 	t.mock.method(console, 'error', () => {});
 	t.mock.method(console, 'info', () => {});
 	t.mock.method(console, 'warn', () => {});
@@ -19,8 +19,10 @@ function launch(t, { saved = null, status = CONNECTED, disconnect = { ok: true, 
 	const claims = [];
 	const log = [];
 	const announced = [];
-	const app = { auth: { kind: 'unknown' }, shown: false, status, offline };
+	const app = { auth: { kind: 'unknown' }, shown: false, status, offline, waiting };
 	const controller = createAppShellController({
+		queue: { load: async () => {}, waitingCount: () => app.waiting, discard: () => { const count = app.waiting; app.waiting = 0; return count; } },
+		confirm: (question) => { announced.push(question); return agrees; },
 		appApi: {
 			async loadAuthStatus() { return app.status; },
 			async disconnectGmail() { return disconnect; },
@@ -319,4 +321,68 @@ test('without an answer from the server, the saved mail is waited for however lo
 
 	assert.deepEqual(await launching, { ok: true, value: 'unreachable' });
 	assert.deepEqual(log, ['show saved']);
+});
+
+const EXPIRED = { ok: true, value: { configured: true, connected: false, signInExpired: true, emailAddress: ME } };
+
+test('an expired sign-in keeps the saved mail and what is waiting to be sent', async (t) => {
+	const { controller, app, log, announced } = launch(t, { saved: SAVED, status: EXPIRED, waiting: 2 });
+
+	const result = await controller.initialize();
+
+	assert.deepEqual(result, { ok: true, value: 'expired' });
+	assert.deepEqual(log, ['show saved', 'render connected', 'refresh', 'connect']);
+	assert.deepEqual(app.auth, { kind: 'expired', emailAddress: ME });
+	assert.equal(app.waiting, 2);
+	assert.deepEqual(announced, []);
+});
+
+test('signing in again with the same account keeps everything', async (t) => {
+	const { controller, app, log } = await launched(t, { saved: SAVED, status: EXPIRED, waiting: 2 });
+	app.status = CONNECTED;
+
+	await controller.checkAccount();
+	await settle();
+
+	assert.deepEqual(app.auth, { kind: 'confirmed', emailAddress: ME });
+	assert.equal(log.includes('erase'), false);
+	assert.equal(app.waiting, 2);
+});
+
+test('signing in with another account erases, saying what was dropped', async (t) => {
+	const { controller, app, log, announced } = await launched(t, { saved: SAVED, status: EXPIRED, waiting: 2 });
+	app.status = OTHER;
+
+	await controller.checkAccount();
+	await settle();
+
+	assert.equal(log.includes('erase'), true);
+	assert.deepEqual(announced, ['Another Gmail account is connected, so 2 changes waiting to be sent were dropped.']);
+});
+
+test('a disconnect made elsewhere drops what is waiting and says how many', async (t) => {
+	const { controller, announced } = launch(t, { status: NOT_CONNECTED, waiting: 3 });
+
+	await controller.initialize();
+
+	assert.deepEqual(announced, ['Gmail was disconnected, so 3 changes waiting to be sent were dropped.']);
+});
+
+test('disconnecting with changes waiting asks first, and can be called off', async (t) => {
+	const { controller, log, announced, app } = launch(t, { waiting: 2, agrees: false });
+
+	assert.deepEqual(await controller.disconnectGmail(), { ok: false });
+
+	assert.deepEqual(log, []);
+	assert.equal(app.waiting, 2);
+	assert.deepEqual(announced, ['2 changes are waiting to be sent, and will be lost if you disconnect. Disconnect anyway?']);
+});
+
+test('disconnecting after agreeing loses the changes without saying so again', async (t) => {
+	const { controller, log, announced } = launch(t, { waiting: 1 });
+
+	assert.deepEqual(await controller.disconnectGmail(), { ok: true });
+
+	assert.equal(log.includes('erase'), true);
+	assert.equal(announced.length, 1);
 });

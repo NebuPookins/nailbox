@@ -4,7 +4,10 @@ import type {Application, Request, Response} from 'express';
 
 import {refreshSingleThreadFromGmail} from '../services/gmail_sync_service.js';
 import {gmailModifyFor, settleThreadAfterLeavingInbox} from '../services/inbox_removal.js';
-import {checkSeenThread, refreshRefusedThread, UNSEEN_MESSAGES_CODE} from '../services/unseen_refusal.js';
+import {checkSeenThread, refreshRefusedThread} from '../services/unseen_refusal.js';
+import {NOTHING_TO_STAR_CODE, UNSEEN_MESSAGES_CODE} from '../../shared/api_error_codes.js';
+import {isInInbox} from '../../shared/labels.js';
+import {RouteRefusal, sendRouteError} from './route_errors.js';
 import type {ListedMessage} from '../domain/unseen_messages.js';
 import type {GmailMoveThreadResponseDto} from '../types/auth.js';
 import {
@@ -35,8 +38,8 @@ export default function registerThreadActionRoutes(app: Application, dependencie
 	 * be updated.
 	 *
 	 * If the thread has a message that isn't in the body's seenMessageIds (see
-	 * unseenMessageIds), leaves it alone and responds 409. Responds 400 without
-	 * seenMessageIds.
+	 * unseenMessageIds), leaves it alone and responds 409. Throws without
+	 * seenMessageIds, which sendRouteError answers with 400.
 	 */
 	async function removeThreadFromInboxAndCache(
 		req: Request,
@@ -45,18 +48,7 @@ export default function registerThreadActionRoutes(app: Application, dependencie
 		refusal: string,
 		leaveInbox: (gmailRequest: any, messages: readonly ListedMessage[]) => Promise<unknown>,
 	): Promise<void> {
-		let seenMessageIds: string[];
-		try {
-			({seenMessageIds} = normalizeSeenMessageIdsDto(req.body));
-		} catch (error) {
-			const err = error as Error & {code?: string};
-			if (err.code !== 'INVALID_CONTRACT') {
-				throw error;
-			}
-			logger.info(`Rejected ${req.path} for thread ${threadId}: ${err.message}`);
-			res.status(400).send({humanErrorMessage: err.message});
-			return;
-		}
+		const {seenMessageIds} = normalizeSeenMessageIdsDto(req.body);
 		const outcome = await withGmailApi(res, async (gmailRequest: any) => {
 			const {messages, unseen} = await checkSeenThread({gmailRequest, threadId, seenMessageIds, logger});
 			if (unseen.length > 0) {
@@ -182,8 +174,7 @@ export default function registerThreadActionRoutes(app: Application, dependencie
 			}
 			res.sendStatus(refreshResult.status);
 		} catch (error) {
-			logger.error(util.inspect(error));
-			res.sendStatus(500);
+			sendRouteError(res, error, logger, `refresh${changeFirst ? ' after changing' : ''} thread ${threadId}`);
 		}
 	}
 
@@ -199,8 +190,7 @@ export default function registerThreadActionRoutes(app: Application, dependencie
 				path: `/threads/${threadId}/trash`,
 			}));
 		} catch (error) {
-			logger.error(util.inspect(error));
-			res.sendStatus(500);
+			sendRouteError(res, error, logger, `trash thread ${threadId}`);
 		}
 	});
 
@@ -213,8 +203,7 @@ export default function registerThreadActionRoutes(app: Application, dependencie
 				json: gmailModifyFor({kind: 'archive'}),
 			}));
 		} catch (error) {
-			logger.error(util.inspect(error));
-			res.sendStatus(500);
+			sendRouteError(res, error, logger, `archive thread ${threadId}`);
 		}
 	});
 
@@ -227,36 +216,33 @@ export default function registerThreadActionRoutes(app: Application, dependencie
 				json: gmailModifyFor({kind: 'spam'}),
 			}));
 		} catch (error) {
-			logger.error(util.inspect(error));
-			res.sendStatus(500);
+			sendRouteError(res, error, logger, `spam thread ${threadId}`);
 		}
 	});
 
 	app.post(/^\/api\/threads\/([a-z0-9]+)\/move$/, async function(req: Request, res: Response) {
 		const threadId = req.params[0];
 		try {
-			const {labelId} = normalizeGmailMoveThreadDto(req.body);
+			const {labelId, sawLabel} = normalizeGmailMoveThreadDto(req.body);
 			await removeThreadFromInboxAndCache(req, res, threadId, 'Not moved', async (gmailRequest: any, messages): Promise<GmailMoveThreadResponseDto> => {
 				// From Gmail's copy, not the cache, which may lack a label added
 				// since the last sync. Undo must leave such a label alone. Like
 				// Gmail, this counts a thread as labelled if any message is,
 				// so undo leaves a partly labelled thread labelled.
 				const alreadyLabelled = messages.some((message) => (message.labelIds ?? []).includes(labelId));
+				// Out of the inbox and labelled, yet the user saw no label: a
+				// repeat of a move whose answer was lost, so it was the move
+				// that added the label.
+				const isRepeat = sawLabel === false && !messages.some(isInInbox);
 				await gmailRequest({
 					method: 'POST',
 					path: `/threads/${threadId}/modify`,
 					json: gmailModifyFor({kind: 'label', labelId}),
 				});
-				return {addedLabelIds: alreadyLabelled ? [] : [labelId]};
+				return {addedLabelIds: alreadyLabelled && !isRepeat ? [] : [labelId]};
 			});
 		} catch (error) {
-			const err = error as Error & {code?: string};
-			if (err.code === 'INVALID_CONTRACT') {
-				res.status(400).send({humanErrorMessage: err.message});
-				return;
-			}
-			logger.error(util.inspect(error));
-			res.sendStatus(500);
+			sendRouteError(res, error, logger, `move thread ${threadId}`);
 		}
 	});
 
@@ -300,8 +286,7 @@ export default function registerThreadActionRoutes(app: Application, dependencie
 			notifyThreadsChanged?.('thread-refresh');
 			res.status(200).send(result);
 		} catch (error) {
-			logger.error(util.inspect(error));
-			res.sendStatus(500);
+			sendRouteError(res, error, logger, `restore thread ${threadId} to the inbox (untrash=${untrash}, modify=${JSON.stringify(modifyJson)})`);
 		}
 	}
 
@@ -322,13 +307,7 @@ export default function registerThreadActionRoutes(app: Application, dependencie
 			const {addedLabelIds} = normalizeGmailMoveThreadResponseDto(req.body);
 			await restoreThreadToInboxAndCache(res, threadId, {addLabelIds: ['INBOX'], removeLabelIds: addedLabelIds});
 		} catch (error) {
-			const err = error as Error & {code?: string};
-			if (err.code === 'INVALID_CONTRACT') {
-				res.status(400).send({humanErrorMessage: err.message});
-				return;
-			}
-			logger.error(util.inspect(error));
-			res.sendStatus(500);
+			sendRouteError(res, error, logger, `unmove thread ${threadId}`);
 		}
 	});
 
@@ -339,20 +318,33 @@ export default function registerThreadActionRoutes(app: Application, dependencie
 
 	// Like Gmail's web UI, starring a thread stars only its latest message
 	// (drafts and trashed messages aside), while unstarring removes the star
-	// from every message.
-	const isStarrable = (message: {labelIds?: string[]}): boolean =>
+	// from every message. "Latest" is among those the user had seen, so that a
+	// request sent late, or twice, stars the message they meant.
+	const isStarrable = (message: {labelIds?: readonly string[]}): boolean =>
 		!(message.labelIds ?? []).some((labelId) => labelId === 'DRAFT' || labelId === 'TRASH');
 	app.post(/^\/api\/threads\/([a-z0-9]+)\/star$/, async function(req: Request, res: Response) {
 		const threadId = req.params[0];
+		let seen: ReadonlySet<string>;
+		try {
+			seen = new Set(normalizeSeenMessageIdsDto(req.body).seenMessageIds);
+		} catch (error) {
+			sendRouteError(res, error, logger, `star thread ${threadId}`);
+			return;
+		}
 		await refreshThreadAndRespond(res, threadId, async (gmailRequest) => {
-			// Gmail's copy, not the cache, which may lack a reply that just arrived.
+			// Gmail's copy, not the cache, whose labels may be behind.
 			const gmailThread = await gmailRequest({
 				path: `/threads/${threadId}`,
 				query: {format: 'minimal'},
 			});
-			const latestMessage = (gmailThread.messages ?? []).findLast(isStarrable);
+			const messages: readonly ListedMessage[] = gmailThread.messages ?? [];
+			const latestMessage = messages.findLast((message) => seen.has(message.id) && isStarrable(message));
 			if (latestMessage === undefined) {
-				throw new Error(`Thread ${threadId} has no message to star.`);
+				throw new RouteRefusal({
+					status: 409,
+					code: NOTHING_TO_STAR_CODE,
+					humanErrorMessage: 'Not starred: none of the messages you saw can be starred.',
+				});
 			}
 			await gmailRequest({
 				method: 'POST',

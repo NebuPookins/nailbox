@@ -119,7 +119,7 @@ for (const [verb, extra] of BUNDLE_ROUTES) {
 		const res = await server.postBundle(verb, { ...extra, ...seenOld('a', 'b', 'd') });
 
 		assert.equal(res.statusCode, 200);
-		assert.deepEqual(res.body, { threadIds: ['a', 'd'], skippedThreadIds: ['b', 'c'], failedThreadIds: [] });
+		assert.deepEqual(res.body, { threadIds: ['a', 'd'], alreadyOutThreadIds: [], skippedThreadIds: ['b', 'c'], failedThreadIds: [], retryableThreadIds: [] });
 		assert.deepEqual(server.changed.toSorted(), ['a', 'd']);
 		assert.deepEqual(server.removed.toSorted(), ['a', 'd']);
 		assert.deepEqual(server.refreshed, ['b']);
@@ -133,7 +133,7 @@ for (const [verb, extra] of BUNDLE_ROUTES) {
 		const res = await server.postBundle(verb, { ...extra, ...seenOld('a', 'b') });
 
 		assert.equal(res.statusCode, 200);
-		assert.deepEqual(res.body, { threadIds: [], skippedThreadIds: ['a', 'b'], failedThreadIds: [] });
+		assert.deepEqual(res.body, { threadIds: [], alreadyOutThreadIds: [], skippedThreadIds: ['a', 'b'], failedThreadIds: [], retryableThreadIds: [] });
 		assert.deepEqual(server.changed, []);
 		assert.deepEqual(server.refreshed, ['a', 'b']);
 		assert.deepEqual(server.bundles.getBundle('g').threadIds, ['a', 'b']);
@@ -145,7 +145,7 @@ for (const [verb, extra] of BUNDLE_ROUTES) {
 		const res = await server.postBundle(verb, { ...extra, ...seenOld('a', 'b', 'c') });
 
 		assert.equal(res.statusCode, 200);
-		assert.deepEqual(res.body, { threadIds: ['a', 'c'], skippedThreadIds: [], failedThreadIds: ['b'] });
+		assert.deepEqual(res.body, { threadIds: ['a', 'c'], alreadyOutThreadIds: [], skippedThreadIds: [], failedThreadIds: ['b'], retryableThreadIds: [] });
 		assert.deepEqual(server.removed.toSorted(), ['a', 'c']);
 	});
 

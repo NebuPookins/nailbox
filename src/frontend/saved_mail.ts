@@ -17,7 +17,7 @@ import {
 	type ThreadDataResponse,
 	type TrustedImageSendersResponse,
 } from './api.js';
-import type {MailStorage, StoreName, Write} from './storage.js';
+import {MAIL_STORES, STORE_NAMES, type MailStorage, type StoreName, type Write} from './storage.js';
 
 export const MAILBOX_WRITE_DELAY_MS = 1_000;
 
@@ -53,6 +53,19 @@ export interface SavedThreads {
 	readonly hasStorage: boolean;
 }
 
+/** The saved actions that are still to be sent; records are checked by their user. */
+export interface SavedQueue {
+	/** By id; null if they couldn't be read. */
+	read(): Promise<ReadonlyArray<readonly [string, unknown]> | null>;
+	/** false if the write failed; never rejects. As do update and remove. */
+	put(id: string, record: unknown): Promise<boolean>;
+	/** In one transaction, so that another tab can't write in between; undefined leaves the record as it is. */
+	update(id: string, change: (existing: unknown) => unknown): Promise<boolean>;
+	remove(ids: readonly string[]): Promise<boolean>;
+	/** false if the device has nowhere to save. */
+	readonly hasStorage: boolean;
+}
+
 export interface SavedMail {
 	readMailbox(): Promise<SavedMailbox | null>;
 	/** Written a moment later; of several, only the newest is. */
@@ -62,6 +75,9 @@ export interface SavedMail {
 	readSetting<K extends keyof SavedSettings>(name: K): Promise<SavedSettings[K] | null>;
 	saveSetting<K extends keyof SavedSettings>(name: K, value: SavedSettings[K]): void;
 	readonly threads: SavedThreads;
+	readonly queue: SavedQueue;
+	/** Told savedAt of each mailbox once it is on the device. */
+	onMailboxSaved(listener: (savedAt: number) => void): void;
 	/** Deletes everything, including what earlier calls have yet to write. false if it couldn't. */
 	erase(): Promise<boolean>;
 	/**
@@ -73,15 +89,45 @@ export interface SavedMail {
 	claim(emailAddress: string): Promise<boolean>;
 }
 
+/** 'mail' spares the waiting actions, which each say whose they are. */
+export type EraseScope = 'everything' | 'mail';
+
 /** Remembers, beyond this page, that an erasure is still owed. */
 export interface EraseMarker {
-	isPending(): boolean;
-	setPending(pending: boolean): void;
+	pending(): EraseScope | null;
+	setPending(scope: EraseScope | null): void;
 }
 
 function memoryEraseMarker(): EraseMarker {
-	let isPending = false;
-	return {isPending: () => isPending, setPending: (pending) => { isPending = pending; }};
+	let pending: EraseScope | null = null;
+	return {pending: () => pending, setPending: (scope) => { pending = scope; }};
+}
+
+/** An EraseMarker in localStorage, any access to which may throw. */
+export function createStoredEraseMarker(local: () => Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>, key: string): EraseMarker {
+	return {
+		pending() {
+			try {
+				const value = local().getItem(key);
+				// Earlier versions wrote 'yes' and meant everything.
+				return value === null ? null : value === 'mail' ? 'mail' : 'everything';
+			} catch (error) {
+				console.error('Failed to read whether saved mail is still to be erased', {key}, error);
+				return null;
+			}
+		},
+		setPending(scope) {
+			try {
+				if (scope === null) {
+					local().removeItem(key);
+				} else {
+					local().setItem(key, scope);
+				}
+			} catch (error) {
+				console.error('Failed to record whether saved mail is still to be erased', {key, scope}, error);
+			}
+		},
+	};
 }
 
 const MAILBOX_KEY = 'current';
@@ -134,6 +180,7 @@ export function createSavedMail({storage, setTimer, persist, eraseMarker = memor
 	/** Counts the erasures; what was asked for before the latest one is dropped. */
 	let generation = 0;
 	let persistAsked = false;
+	let savedListeners: ReadonlyArray<(savedAt: number) => void> = [];
 	let waiting: {readonly saved: SavedMailbox; readonly cancel: () => void} | null = null;
 
 	/**
@@ -156,9 +203,15 @@ export function createSavedMail({storage, setTimer, persist, eraseMarker = memor
 		});
 	}
 
-	function inTurnToRead<T>(what: string, context: object, fallback: T, operation: (storage: MailStorage) => Promise<T>): Promise<T> {
+	function inTurnToRead<T>(
+		what: string,
+		context: object,
+		fallback: T,
+		operation: (storage: MailStorage) => Promise<T>,
+		isToBeErased: () => boolean = () => eraseMarker.pending() !== null,
+	): Promise<T> {
 		// What should have been erased isn't given out.
-		const result = attempt(written, what, context, fallback, async (database) => (eraseMarker.isPending() ? fallback : operation(database)));
+		const result = attempt(written, what, context, fallback, async (database) => (isToBeErased() ? fallback : operation(database)));
 		// Keeps none of what was read.
 		readsDone = Promise.all([readsDone, result]).then(() => {});
 		return result;
@@ -190,10 +243,11 @@ export function createSavedMail({storage, setTimer, persist, eraseMarker = memor
 		}, false);
 	}
 
-	async function clearAll(database: MailStorage): Promise<void> {
-		eraseMarker.setPending(true);
-		await database.clear();
-		eraseMarker.setPending(false);
+	async function clear(database: MailStorage, scope: EraseScope): Promise<void> {
+		const widest = eraseMarker.pending() === 'everything' ? 'everything' : scope;
+		eraseMarker.setPending(widest);
+		await database.clear(widest === 'everything' ? STORE_NAMES : MAIL_STORES);
+		eraseMarker.setPending(null);
 	}
 
 	async function ownerOf(database: MailStorage): Promise<string | null> {
@@ -224,11 +278,44 @@ export function createSavedMail({storage, setTimer, persist, eraseMarker = memor
 		const {saved, cancel} = waiting;
 		waiting = null;
 		cancel();
+		const askedIn = generation;
 		void save('save the mailbox', {savedAt: saved.savedAt}, (database) => database.update('mailbox', MAILBOX_KEY, (existing) => {
 			// Another tab may have saved a newer one.
 			const older = z.object({savedAt: z.number()}).safeParse(existing);
 			return older.success && older.data.savedAt > saved.savedAt ? undefined : saved;
-		}));
+		})).then((isSaved) => {
+			if (isSaved && storage !== null && askedIn === generation) {
+				savedListeners.forEach((listener) => listener(saved.savedAt));
+			}
+		}).catch((error: unknown) => {
+			console.error('Saved mail: a listener for the saved mailbox failed', {savedAt: saved.savedAt}, error);
+		});
+	}
+
+	/** false if there is nowhere to save, the write failed or an erasure overtook it. */
+	function writeQueue(what: string, context: object, operation: (storage: MailStorage) => Promise<void>): Promise<boolean> {
+		if (storage === null) {
+			return Promise.resolve(false);
+		}
+		return inTurnToWrite(what, context, false, async (database) => {
+			await operation(database);
+			askToPersist();
+			return true;
+		});
+	}
+
+	/** As writeQueue, but false too while what would be written is still to be erased. */
+	async function saveQueue(what: string, context: object, operation: (storage: MailStorage) => Promise<void>): Promise<boolean> {
+		let isRefused = false;
+		const isWritten = await writeQueue(what, context, async (database) => {
+			if (eraseMarker.pending() === 'everything') {
+				console.warn(`Saved mail: not trying to ${what}, as everything is still to be erased`, context);
+				isRefused = true;
+				return;
+			}
+			await operation(database);
+		});
+		return isWritten && !isRefused;
 	}
 
 	function erase(): Promise<boolean> {
@@ -237,17 +324,18 @@ export function createSavedMail({storage, setTimer, persist, eraseMarker = memor
 		waiting = null;
 		if (storage !== null) {
 			// At once, in case the page goes away before its turn comes.
-			eraseMarker.setPending(true);
+			eraseMarker.setPending('everything');
 		}
 		return inTurnToWrite('erase everything', {}, true, async (database) => {
-			await clearAll(database);
+			await clear(database, 'everything');
 			return true;
 		}, false);
 	}
 
-	if (storage !== null && eraseMarker.isPending()) {
-		console.warn('Saved mail: an earlier erasure did not finish, so trying again');
-		void erase();
+	const owed = storage === null ? null : eraseMarker.pending();
+	if (owed !== null) {
+		console.warn('Saved mail: an earlier erasure did not finish, so trying again', {scope: owed});
+		void (owed === 'everything' ? erase() : inTurnToWrite('erase the saved mail', {}, undefined, (database) => clear(database, 'mail')));
 	}
 
 	return {
@@ -293,6 +381,20 @@ export function createSavedMail({storage, setTimer, persist, eraseMarker = memor
 			},
 			hasStorage: storage !== null,
 		},
+		queue: {
+			read: () => inTurnToRead<ReadonlyArray<readonly [string, unknown]> | null>(
+				'read the waiting actions', {}, null, (database) => database.entries('queue'), () => eraseMarker.pending() === 'everything',
+			),
+			put: (id, record) => saveQueue('save a waiting action', {id}, (database) => database.write([{kind: 'put', store: 'queue', key: id, value: record}])),
+			update: (id, change) => saveQueue('update a waiting action', {id}, (database) => database.update('queue', id, change)),
+			remove: (ids) => (ids.length === 0
+				? Promise.resolve(true)
+				: writeQueue('remove waiting actions', {ids}, (database) => database.write(ids.map((key): Write => ({kind: 'delete', store: 'queue', key}))))),
+			hasStorage: storage !== null,
+		},
+		onMailboxSaved(listener) {
+			savedListeners = [...savedListeners, listener];
+		},
 		erase,
 		claim(emailAddress) {
 			if (waiting !== null && waiting.saved.emailAddress !== emailAddress) {
@@ -306,12 +408,16 @@ export function createSavedMail({storage, setTimer, persist, eraseMarker = memor
 				} catch (error) {
 					// The next launch erases it.
 					console.error('Saved mail: failed to read whose it is, so it is no longer used', error);
-					eraseMarker.setPending(true);
+					if (eraseMarker.pending() !== 'everything') {
+						eraseMarker.setPending('mail');
+					}
 					return true;
 				}
-				if (eraseMarker.isPending() || (owner !== null && owner !== emailAddress)) {
-					console.info('Saved mail: erasing what another account saved, or what should already be gone');
-					await clearAll(database);
+				const isAnothers = owner !== null && owner !== emailAddress;
+				const scope = isAnothers ? 'everything' : eraseMarker.pending();
+				if (scope !== null) {
+					console.info('Saved mail: erasing what another account saved, or what should already be gone', {scope});
+					await clear(database, scope);
 				}
 				try {
 					await database.write([{kind: 'put', store: 'settings', key: OWNER_KEY, value: {emailAddress}}]);

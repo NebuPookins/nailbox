@@ -12,6 +12,7 @@ import {
 	normalizeGmailMoveThreadDto,
 	normalizeHideUntilDto,
 } from '../validation/contracts.js';
+import {isRetryable, sendRouteError} from './route_errors.js';
 
 function validateBundleThreadIds(value: unknown): {threadIds?: string[]; humanErrorMessage?: string} {
 	if (!value || !Array.isArray((value as {threadIds?: unknown}).threadIds)) {
@@ -56,65 +57,89 @@ export default function registerBundleRoutes(app: Application, dependencies: any
 		return bundle.threadIds.filter((_threadId, index) => inInbox[index]);
 	}
 
-	type MemberAttempt =
+	/**
+	 * Ids of bundles that weren't created, too few of their threads being left,
+	 * so that a later edit, which may add threads, still makes them. Forgotten
+	 * on restart, after which such an edit is told there is no such bundle.
+	 */
+	const declinedBundleIds = new Set<string>();
+
+	/** The threads that are still cached; one that isn't has left the inbox since the client chose it. */
+	async function cachedAmong(threadIds: readonly string[]): Promise<ReadonlySet<string>> {
+		const cached = await Promise.all(threadIds.map(async (threadId) => await threadRepository.readSummary(threadId) !== undefined));
+		return new Set(threadIds.filter((_threadId, index) => cached[index]));
+	}
+
+	type ThreadAttempt =
 		| {kind: 'left'; threadId: string}
+		/** Out of the inbox before this request, so that Undo must not put it there. */
+		| {kind: 'already-out'; threadId: string}
 		| {kind: 'unseen'; threadId: string}
 		| {kind: 'failed'; threadId: string; error: unknown};
 
 	/**
-	 * Runs the Gmail change on each of the bundle's inbox members, then
-	 * updates the cache for those it took out of the inbox; they leave the
-	 * bundle, which dissolves once fewer than 2 remain. A member with unseen
-	 * messages (see unseenMessageIds), or missing from seenByThreadId, is
-	 * skipped.
+	 * Runs the Gmail change on each thread the client listed, then updates the
+	 * cache for those out of the inbox; they leave any bundle, which dissolves
+	 * once fewer than 2 remain. The listed threads are acted on whether or not
+	 * the bundle still holds them (or exists), as the request may be a repeat,
+	 * or arrive late. A thread with unseen messages (see unseenMessageIds) is
+	 * skipped, as is an inbox member of the bundle that isn't listed. One that
+	 * already left the inbox, or that Gmail no longer has, counts as done; one
+	 * that had left still gets the label.
 	 *
-	 * Responds 200 with the ids of the members that left the inbox (threadIds),
-	 * were skipped (skippedThreadIds) and failed to change in Gmail
-	 * (failedThreadIds). If a change failed and none left the inbox, the
+	 * Responds 200 with the ids of the threads that left the inbox (threadIds),
+	 * those of them that already had (alreadyOutThreadIds), those skipped
+	 * (skippedThreadIds), those that failed to change in Gmail
+	 * (failedThreadIds), and those of the failed that may succeed later
+	 * (retryableThreadIds). If a change failed and none left the inbox, the
 	 * failure is thrown instead, as for any failed request.
 	 */
-	async function removeBundleMembersFromInbox(
+	async function removeListedThreadsFromInbox(
 		res: Response,
-		bundle: {bundleId: string; threadIds: string[]},
+		bundleId: string,
 		describe: string,
 		modifyJson: {removeLabelIds: string[]; addLabelIds?: string[]},
 		seenByThreadId: ReadonlyMap<string, readonly string[]>,
 	): Promise<void> {
-		const threadIds = await inboxThreadIdsOf(bundle);
-		const unsent = threadIds.filter((threadId) => !seenByThreadId.has(threadId));
+		const bundle = bundles.getBundle(bundleId);
+		const unsent = bundle ? (await inboxThreadIdsOf(bundle)).filter((threadId) => !seenByThreadId.has(threadId)) : [];
 		if (unsent.length > 0) {
-			logger.info(`${describe} bundle ${bundle.bundleId}: skipping thread(s) ${unsent.join(', ')}, as the client didn't say what it had seen of them.`);
+			logger.info(`${describe} bundle ${bundleId}: skipping thread(s) ${unsent.join(', ')}, as the client didn't say what it had seen of them.`);
 		}
 		const outcome = await withGmailApi(res, async (gmailRequest: any) => {
-			const attempts = await Promise.all(threadIds.flatMap((threadId) => {
-				const seenMessageIds = seenByThreadId.get(threadId);
-				if (seenMessageIds === undefined) {
-					return [];
-				}
-				return [(async (): Promise<MemberAttempt> => {
-					try {
-						const {unseen} = await checkSeenThread({gmailRequest, threadId, seenMessageIds, logger});
-						if (unseen.length > 0) {
-							return {kind: 'unseen', threadId};
-						}
-						logger.info(`${describe} thread ${threadId} (bundle ${bundle.bundleId}).`);
-						await gmailRequest({
-							method: 'POST',
-							path: `/threads/${threadId}/modify`,
-							json: modifyJson,
-						});
-						return {kind: 'left', threadId};
-					} catch (error) {
-						logger.error(`${describe} thread ${threadId} (bundle ${bundle.bundleId}) failed. modify=${JSON.stringify(modifyJson)} seen=${seenMessageIds.join(', ')} ${util.inspect(error)}`);
-						return {kind: 'failed', threadId, error};
+			const attempts = await Promise.all([...seenByThreadId].map(async ([threadId, seenMessageIds]): Promise<ThreadAttempt> => {
+				try {
+					const {messages, unseen} = await checkSeenThread({gmailRequest, threadId, seenMessageIds, logger});
+					const isAlreadyOut = !messages.some(isInInbox);
+					// Safe to repeat, and a thread that left some other way still needs the label.
+					if (isAlreadyOut && modifyJson.addLabelIds === undefined) {
+						logger.info(`${describe} thread ${threadId} (bundle ${bundleId}): already out of the inbox.`);
+						return {kind: 'already-out', threadId};
 					}
-				})()];
+					if (unseen.length > 0) {
+						return {kind: 'unseen', threadId};
+					}
+					logger.info(`${describe} thread ${threadId} (bundle ${bundleId}).`);
+					await gmailRequest({
+						method: 'POST',
+						path: `/threads/${threadId}/modify`,
+						json: modifyJson,
+					});
+					return {kind: isAlreadyOut ? 'already-out' : 'left', threadId};
+				} catch (error) {
+					if ((error as {status?: number}).status === 404) {
+						logger.info(`${describe} thread ${threadId} (bundle ${bundleId}): Gmail no longer has it.`);
+						return {kind: 'left', threadId};
+					}
+					logger.error(`${describe} thread ${threadId} (bundle ${bundleId}) failed. modify=${JSON.stringify(modifyJson)} seen=${seenMessageIds.join(', ')} ${util.inspect(error)}`);
+					return {kind: 'failed', threadId, error};
+				}
 			}));
-			const idsOf = (kind: MemberAttempt['kind']): string[] => attempts.filter((attempt) => attempt.kind === kind).map((attempt) => attempt.threadId);
-			const left = idsOf('left');
-			const failure = attempts.find((attempt) => attempt.kind === 'failed');
-			if (failure !== undefined && left.length === 0) {
-				throw failure.error;
+			const idsOf = (kind: ThreadAttempt['kind']): string[] => attempts.filter((attempt) => attempt.kind === kind).map((attempt) => attempt.threadId);
+			const left = attempts.filter((attempt) => attempt.kind === 'left' || attempt.kind === 'already-out').map((attempt) => attempt.threadId);
+			const failures = attempts.flatMap((attempt) => (attempt.kind === 'failed' ? [attempt] : []));
+			if (failures.length > 0 && left.length === 0) {
+				throw failures[0].error;
 			}
 			const unseen = idsOf('unseen');
 			// One at a time, as each one may save the bundles file.
@@ -134,13 +159,19 @@ export default function registerBundleRoutes(app: Application, dependencies: any
 						threadService,
 					});
 					if (!settled) {
-						logger.error(`${describe} thread ${threadId} (bundle ${bundle.bundleId}): changed in Gmail, but the cache couldn't be updated.`);
+						logger.error(`${describe} thread ${threadId} (bundle ${bundleId}): out of the inbox in Gmail, but the cache couldn't be updated.`);
 					}
 				} catch (error) {
-					logger.error(`${describe} thread ${threadId} (bundle ${bundle.bundleId}): changed in Gmail, but updating the cache failed. ${util.inspect(error)}`);
+					logger.error(`${describe} thread ${threadId} (bundle ${bundleId}): out of the inbox in Gmail, but updating the cache failed. ${util.inspect(error)}`);
 				}
 			}
-			return {threadIds: left, skippedThreadIds: [...unseen, ...unsent], failedThreadIds: idsOf('failed')};
+			return {
+				threadIds: left,
+				alreadyOutThreadIds: idsOf('already-out'),
+				skippedThreadIds: [...unseen, ...unsent],
+				failedThreadIds: idsOf('failed'),
+				retryableThreadIds: failures.filter(({error}) => isRetryable(error)).map(({threadId}) => threadId),
+			};
 		});
 		if (outcome == null) {
 			return;
@@ -153,8 +184,7 @@ export default function registerBundleRoutes(app: Application, dependencies: any
 		try {
 			res.status(200).type('application/json').send(bundles.listBundles());
 		} catch (error) {
-			logger.error(util.inspect(error));
-			res.sendStatus(500);
+			sendRouteError(res, error, logger, 'list bundles');
 		}
 	});
 
@@ -165,23 +195,35 @@ export default function registerBundleRoutes(app: Application, dependencies: any
 				res.status(400).send({humanErrorMessage: validation.humanErrorMessage});
 				return;
 			}
-			const {threadIds} = validation;
+			const requested = validation.threadIds;
 			// Optional: the client's choice of id, so it can show the bundle before this responds.
 			const requestedId: unknown = req.body.bundleId;
 			if (requestedId !== undefined && !isBundleId(requestedId)) {
 				res.status(400).send({humanErrorMessage: 'bundleId must be "bnd_" followed by 16 hex digits.'});
 				return;
 			}
+			const cached = await cachedAmong(requested);
+			// Read after the await, so that nothing changes it before it is created.
 			const existing = requestedId === undefined ? null : bundles.getBundle(requestedId);
 			if (existing) {
-				// A repeat of the request that created it succeeds without creating it again.
-				const isSameBundle = existing.threadIds.length === threadIds.length
-					&& threadIds.every((threadId) => existing.threadIds.includes(threadId));
+				// A repeat of the request that created it succeeds without creating it
+				// again. That left out the threads which weren't cached.
+				const isSameBundle = existing.threadIds.every((threadId: string) => requested.includes(threadId))
+					&& requested.every((threadId) => existing.threadIds.includes(threadId) || !cached.has(threadId));
 				if (!isSameBundle) {
 					res.status(409).send({humanErrorMessage: `Bundle ${requestedId} already exists with other threads.`});
 					return;
 				}
 				res.status(200).type('application/json').send({bundleId: requestedId});
+				return;
+			}
+			const threadIds = requested.filter((threadId) => cached.has(threadId));
+			if (threadIds.length < 2) {
+				logger.info(`Not creating a bundle of ${requested.join(', ')}: fewer than 2 of them are still cached.`);
+				if (requestedId !== undefined) {
+					declinedBundleIds.add(requestedId);
+				}
+				res.status(200).type('application/json').send({});
 				return;
 			}
 			// Check that none of the threadIds are already in a bundle
@@ -196,34 +238,48 @@ export default function registerBundleRoutes(app: Application, dependencies: any
 			logger.info(`Created bundle ${bundleId} with threads: ${threadIds.join(', ')}`);
 			res.status(201).type('application/json').send({bundleId});
 		} catch (error) {
-			logger.error(util.inspect(error));
-			res.sendStatus(500);
+			sendRouteError(res, error, logger, `create a bundle with ${JSON.stringify(req.body)}`);
 		}
 	});
 
-	app.put('/api/bundles/:bundleId', async function(req: Request, res: Response) {
+	app.put('/api/bundles/:bundleId', async function(req: Request<{bundleId: string}>, res: Response) {
 		const {bundleId} = req.params;
 		try {
-			const bundle = bundles.getBundle(bundleId);
-			if (!bundle) {
-				res.sendStatus(404);
-				return;
-			}
 			const validation = validateBundleThreadIds(req.body);
 			if (!validation.threadIds) {
 				res.status(400).send({humanErrorMessage: validation.humanErrorMessage});
 				return;
 			}
-			const {threadIds} = validation;
-			const body = req.body;
+			const requested = validation.threadIds;
 			// Optional: bundles to merge into this one (their threads are absorbed, then they are deleted)
-			const mergeBundleIds: string[] = Array.isArray(body.mergeBundleIds)
-				? body.mergeBundleIds.filter((id: unknown) => typeof id === 'string')
+			const mergeBundleIds: string[] = Array.isArray(req.body.mergeBundleIds)
+				? req.body.mergeBundleIds.filter((id: unknown) => typeof id === 'string')
 				: [];
 			const mergeBundleIdSet = new Set(mergeBundleIds);
+			const cached = await cachedAmong(requested);
+			// Read after the await, so that nothing changes it before it is updated.
+			const bundle = bundles.getBundle(bundleId);
+			const isDeclined = !bundle && declinedBundleIds.has(bundleId);
+			if (!bundle && !isDeclined) {
+				// Dissolved, with nothing left for this edit to group.
+				if (cached.size < 2) {
+					logger.info(`Not updating bundle ${bundleId}: it is gone, as are its threads.`);
+					res.sendStatus(200);
+					return;
+				}
+				logger.info(`Not updating bundle ${bundleId}: there is no such bundle.`);
+				res.status(404).send({humanErrorMessage: 'This bundle no longer exists.'});
+				return;
+			}
+			const threadIds = requested.filter((threadId) => {
+				const holder = bundles.getBundleForThread(threadId);
+				return cached.has(threadId)
+					|| (bundle?.threadIds.includes(threadId) ?? false)
+					|| (holder !== null && mergeBundleIdSet.has(holder.bundleId));
+			});
 			// Only check newly added threads for conflicts with OTHER bundles (excluding merge targets)
 			for (const threadId of threadIds) {
-				if (!bundle.threadIds.includes(threadId)) {
+				if (!bundle?.threadIds.includes(threadId)) {
 					const existing = bundles.getBundleForThread(threadId);
 					if (existing && existing.bundleId !== bundleId && !mergeBundleIdSet.has(existing.bundleId)) {
 						res.status(409).send({humanErrorMessage: `Thread ${threadId} is already in another bundle.`});
@@ -231,28 +287,41 @@ export default function registerBundleRoutes(app: Application, dependencies: any
 					}
 				}
 			}
-			bundles.updateBundle(bundleId, threadIds);
+			if (threadIds.length < 2) {
+				// Still declined, so leave the bundles it would have merged as they are.
+				if (isDeclined) {
+					res.sendStatus(200);
+					return;
+				}
+				bundles.deleteBundle(bundleId);
+			} else if (isDeclined) {
+				declinedBundleIds.delete(bundleId);
+				bundles.createBundle(threadIds, bundleId);
+			} else {
+				bundles.updateBundle(bundleId, threadIds);
+			}
 			for (const mergeId of mergeBundleIds) {
-				if (bundles.getBundle(mergeId)) {
+				if (mergeId !== bundleId && bundles.getBundle(mergeId)) {
 					bundles.deleteBundle(mergeId);
 					logger.info(`Merged bundle ${mergeId} into ${bundleId}.`);
 				}
 			}
 			await bundles.save();
-			logger.info(`Updated bundle ${bundleId} threadIds.`);
+			logger.info(`Updated bundle ${bundleId} to threads ${threadIds.join(', ')} (requested ${requested.join(', ')}).`);
 			res.sendStatus(200);
 		} catch (error) {
-			logger.error(util.inspect(error));
-			res.sendStatus(500);
+			sendRouteError(res, error, logger, `update bundle ${bundleId} with ${JSON.stringify(req.body)}`);
 		}
 	});
 
-	app.delete('/api/bundles/:bundleId', async function(req: Request, res: Response) {
+	app.delete('/api/bundles/:bundleId', async function(req: Request<{bundleId: string}>, res: Response) {
 		const {bundleId} = req.params;
 		try {
+			declinedBundleIds.delete(bundleId);
 			const bundle = bundles.getBundle(bundleId);
 			if (!bundle) {
-				res.sendStatus(404);
+				// Already dissolved, e.g. by an earlier copy of this request.
+				res.status(200).send({threadIds: []});
 				return;
 			}
 			const ungroupedThreadIds = [...bundle.threadIds];
@@ -261,28 +330,23 @@ export default function registerBundleRoutes(app: Application, dependencies: any
 			logger.info(`Dissolved bundle ${bundleId}.`);
 			res.status(200).send({threadIds: ungroupedThreadIds});
 		} catch (error) {
-			logger.error(util.inspect(error));
-			res.sendStatus(500);
+			sendRouteError(res, error, logger, `delete bundle ${bundleId}`);
 		}
 	});
 
 	app.put('/api/bundles/:bundleId/hideUntil', async function(req: Request, res: Response) {
 		const {bundleId} = req.params;
 		try {
-			const bundle = bundles.getBundle(bundleId);
-			if (!bundle) {
-				res.sendStatus(404);
-				return;
-			}
 			const hideUntil = normalizeHideUntilDto(req.body);
 			const seenThroughByThreadId = normalizeBundleSeenThroughDto(req.body);
-			await Promise.all(bundle.threadIds.map((threadId: string) => {
-				const seenThrough = seenThroughByThreadId.get(threadId);
-				if (seenThrough === undefined) {
-					// Hiding it could bury a message the user hasn't seen.
-					logger.info(`Not hiding thread ${threadId} (bundle ${bundleId}): the client didn't say how far the user had seen.`);
-					return Promise.resolve();
-				}
+			// Hiding a member the client didn't list could bury a message the user
+			// hasn't seen. Listed threads are hidden whether or not the bundle
+			// still holds them, as the request may arrive late.
+			const unlisted: string[] = bundles.getBundle(bundleId)?.threadIds.filter((threadId: string) => !seenThroughByThreadId.has(threadId)) ?? [];
+			if (unlisted.length > 0) {
+				logger.info(`Not hiding thread(s) ${unlisted.join(', ')} (bundle ${bundleId}): the client didn't say how far the user had seen.`);
+			}
+			await Promise.all([...seenThroughByThreadId].map(([threadId, seenThrough]) => {
 				switch (hideUntil.type) {
 					case 'timestamp':
 						logger.info(`Hiding thread ${threadId} (bundle ${bundleId}) until timestamp ${hideUntil.value}.`);
@@ -290,63 +354,33 @@ export default function registerBundleRoutes(app: Application, dependencies: any
 					case 'when-i-have-time':
 						logger.info(`Hiding thread ${threadId} (bundle ${bundleId}) until I have time.`);
 						return hideUntils.hideUntilIHaveTime(threadId, seenThrough);
-					default:
-						return Promise.resolve();
 				}
 			}));
 			notifyThreadsChanged?.('bundle-hidden');
 			res.sendStatus(200);
 		} catch (error) {
-			const err = error as Error & {code?: string};
-			if (err.code === 'INVALID_CONTRACT') {
-				res.status(400).send({humanErrorMessage: err.message});
-				return;
-			}
-			logger.error(util.inspect(error));
-			res.sendStatus(500);
+			sendRouteError(res, error, logger, `hide bundle ${bundleId}`);
 		}
 	});
 
-	app.post('/api/bundles/:bundleId/label', async function(req: Request, res: Response) {
+	app.post('/api/bundles/:bundleId/label', async function(req: Request<{bundleId: string}>, res: Response) {
 		const {bundleId} = req.params;
 		try {
-			const bundle = bundles.getBundle(bundleId);
-			if (!bundle) {
-				res.sendStatus(404);
-				return;
-			}
 			const {labelId} = normalizeGmailMoveThreadDto(req.body);
 			const {seenByThreadId} = normalizeBundleSeenMessageIdsDto(req.body);
-			await removeBundleMembersFromInbox(res, bundle, `Labeling with label ${labelId}`, gmailModifyFor({kind: 'label', labelId}), seenByThreadId);
+			await removeListedThreadsFromInbox(res, bundleId, `Labeling with label ${labelId}`, gmailModifyFor({kind: 'label', labelId}), seenByThreadId);
 		} catch (error) {
-			const err = error as Error & {code?: string};
-			if (err.code === 'INVALID_CONTRACT') {
-				res.status(400).send({humanErrorMessage: err.message});
-				return;
-			}
-			logger.error(util.inspect(error));
-			res.sendStatus(500);
+			sendRouteError(res, error, logger, `label bundle ${bundleId}`);
 		}
 	});
 
-	app.post('/api/bundles/:bundleId/archive', async function(req: Request, res: Response) {
+	app.post('/api/bundles/:bundleId/archive', async function(req: Request<{bundleId: string}>, res: Response) {
 		const {bundleId} = req.params;
 		try {
-			const bundle = bundles.getBundle(bundleId);
-			if (!bundle) {
-				res.sendStatus(404);
-				return;
-			}
 			const {seenByThreadId} = normalizeBundleSeenMessageIdsDto(req.body);
-			await removeBundleMembersFromInbox(res, bundle, 'Archiving', gmailModifyFor({kind: 'archive'}), seenByThreadId);
+			await removeListedThreadsFromInbox(res, bundleId, 'Archiving', gmailModifyFor({kind: 'archive'}), seenByThreadId);
 		} catch (error) {
-			const err = error as Error & {code?: string};
-			if (err.code === 'INVALID_CONTRACT') {
-				res.status(400).send({humanErrorMessage: err.message});
-				return;
-			}
-			logger.error(util.inspect(error));
-			res.sendStatus(500);
+			sendRouteError(res, error, logger, `archive bundle ${bundleId}`);
 		}
 	});
 }

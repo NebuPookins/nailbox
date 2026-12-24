@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { ensureValidAccessToken } from '../services/google_oauth.mjs';
+import { clearGoogleTokens, ensureValidAccessToken, expireGoogleSignIn, getGoogleAuthStatus } from '../services/google_oauth.mjs';
 
 function makeConfig() {
 	return {
@@ -111,4 +111,20 @@ test('every concurrent caller sees the failure of a shared refresh', async () =>
 	});
 
 	assert.equal(refreshCount, 1);
+});
+
+test('an expired sign-in is told apart from a disconnect, and keeps the address', () => {
+	const config = makeConfig();
+	config.googleOAuth.connectedEmailAddress = 'me@example.com';
+	const statusOf = () => {
+		const { connected, signInExpired, emailAddress } = getGoogleAuthStatus(config);
+		return { connected, signInExpired, emailAddress };
+	};
+	assert.deepEqual(statusOf(), { connected: true, signInExpired: false, emailAddress: 'me@example.com' });
+
+	expireGoogleSignIn(config);
+	assert.deepEqual(statusOf(), { connected: false, signInExpired: true, emailAddress: 'me@example.com' });
+
+	clearGoogleTokens(config);
+	assert.deepEqual(statusOf(), { connected: false, signInExpired: false, emailAddress: null });
 });

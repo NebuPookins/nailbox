@@ -18,35 +18,20 @@ function createStore(facts) {
 const AB = mailbox([thread('a', { lastUpdated: NOW - 1 }), thread('b', { lastUpdated: NOW - 2 })]);
 const ARCHIVE_A = [{ type: 'leave-inbox', threadIds: ['a'], to: { kind: 'archive' } }];
 
-test('run shows the action before the request ends, and keeps it when the request succeeds', async () => {
+test('an action shows at once, and stays when it succeeds', () => {
 	const { store, shown } = createStore(AB);
-	const shownDuringRequest = [];
 
-	const result = await store.run(ARCHIVE_A, async () => {
-		shownDuringRequest.push(...shown());
-		return { ok: true, value: 1 };
-	});
+	const settle = store.begin(ARCHIVE_A);
+	assert.deepEqual(shown(), ['b']);
+	settle(() => true);
 
-	assert.deepEqual(result, { ok: true, value: 1 });
-	assert.deepEqual(shownDuringRequest, ['b']);
 	assert.deepEqual(shown(), ['b']);
 });
 
-test('run undoes the action when the request fails', async () => {
-	const { store, shown } = createStore(AB);
-	const failure = { ok: false, error: new Error('no') };
-
-	const result = await store.run(ARCHIVE_A, async () => failure);
-
-	assert.equal(result, failure);
-	assert.deepEqual(shown(), ['a', 'b']);
-});
-
-test('run undoes the action and rethrows when the request rejects', async (t) => {
-	t.mock.method(console, 'error', () => {});
+test('an action is undone when it fails', () => {
 	const { store, shown } = createStore(AB);
 
-	await assert.rejects(store.run(ARCHIVE_A, async () => { throw new Error('offline'); }), /offline/);
+	store.begin(ARCHIVE_A)(() => false);
 
 	assert.deepEqual(shown(), ['a', 'b']);
 });
@@ -112,16 +97,13 @@ test('settling a batch keeps the successes, undoes the failures and leaves the r
 	assert.deepEqual(shown(), ['b', 'c']);
 });
 
-test('a star is reported as pending until its request ends', async () => {
+test('a star is reported as pending until its request ends', () => {
 	const { store, lastRender } = createStore(AB);
-	const pendingDuringRequest = [];
 
-	await store.run([{ type: 'set-starred', threadId: 'a', starred: true }], async () => {
-		pendingDuringRequest.push(...lastRender().pendingStarThreadIds);
-		return { ok: true, value: null };
-	});
+	const settle = store.begin([{ type: 'set-starred', threadId: 'a', starred: true }]);
+	assert.deepEqual([...lastRender().pendingStarThreadIds], ['a']);
+	settle(() => true);
 
-	assert.deepEqual(pendingDuringRequest, ['a']);
 	assert.deepEqual([...lastRender().pendingStarThreadIds], []);
 });
 
@@ -165,12 +147,12 @@ test('a restored mailbox shows in the shuffle of when it was saved', () => {
 	assert.equal(store.tick(), true);
 });
 
-test('actions on a restored mailbox survive the arrival of a mailbox asked for before they finished', async () => {
+test('actions on a restored mailbox survive the arrival of a mailbox asked for before they finished', () => {
 	const renders = [];
 	const store = createThreadListStore({ now: () => NOW, render: (view) => renders.push(view) });
 	store.snapshotRestored(AB, NOW - DAY);
 	const request = store.snapshotRequested();
-	await store.run(ARCHIVE_A, async () => ({ ok: true, value: null }));
+	store.begin(ARCHIVE_A)(() => true);
 
 	store.snapshotReceived(AB, request);
 

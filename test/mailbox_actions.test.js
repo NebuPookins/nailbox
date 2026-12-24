@@ -10,7 +10,7 @@ import registerThreadActionRoutes from '../src/server/routes/thread_action_route
 import { createThreadService } from '../src/server/services/thread_service.js';
 import { asNotARealReply, emptyFollowUpState, followUpFactsOf, followUpOf, ignoreReplies, markNoReplyNeeded, replyMessageIds } from '../src/shared/follow_up.js';
 import { newBundleId, isBundleId } from '../src/shared/bundle_id.js';
-import { applyAction, bundleThreadIds, captureThreads, inboxBundleThreadIds } from '../src/shared/mailbox_actions.js';
+import { applyAction, applyActions, bundleThreadIds, captureThreads, threadIdsOutsideInbox } from '../src/shared/mailbox_actions.js';
 import { mailboxView } from '../src/shared/mailbox.js';
 import { Message } from '../models/message.js';
 import { Thread } from '../models/thread.js';
@@ -95,10 +95,10 @@ test('bundles change as they do on the server when threads leave', async () => {
 	}
 });
 
-test('Archive all acts on the members in the inbox, counting uncached ones as in it', () => {
+test('only held threads can be outside the inbox, and a bundle lists all its members', () => {
 	const facts = mailbox([thread('a'), thread('b', { labelIds: ['SENT'] })], { bundles: [bundle('g', ['a', 'b', 'gone'])] });
 
-	assert.deepEqual(inboxBundleThreadIds(facts, 'g'), ['a', 'gone']);
+	assert.deepEqual([...threadIdsOutsideInbox(facts)], ['b']);
 	assert.deepEqual(bundleThreadIds(facts, 'g'), ['a', 'b', 'gone']);
 	assert.deepEqual(bundleThreadIds(facts, 'nope'), []);
 });
@@ -172,6 +172,15 @@ test('a follow-up change does not bring back an inbox thread that has since gone
 	const after = apply(mailbox([]), { type: 'set-follow-up', captured, followUp: { kind: 'untracked' } });
 
 	assert.deepEqual(after.threads, []);
+});
+
+test('a follow-up change does not override a thread that got a message the user did not have', () => {
+	const [captured] = captureThreads(mailbox([thread('a', { messageIds: ['m1'], followUp: RAISED })]), ['a']);
+	const newer = mailbox([thread('a', { messageIds: ['m1', 'm2'], followUp: RAISED })]);
+
+	const after = apply(newer, { type: 'set-follow-up', captured, followUp: { kind: 'untracked' } });
+
+	assert.deepEqual(threadIn(after, 'a').followUp, RAISED);
 });
 
 test('"Not a real reply" leaves the follow-up as the server would compute it', () => {
@@ -333,3 +342,23 @@ for (const exit of EXITS) {
 		});
 	}
 }
+
+test('applying many actions at once gives the same as one after another', () => {
+	const threads = ['a', 'b', 'c', 'd', 'e'].map((id) => thread(id));
+	const start = mailbox(threads, { bundles: [bundle('g', ['a', 'b', 'c'])] });
+	const captured = (id) => ({ thread: thread(id) });
+	const actions = [
+		{ type: 'set-starred', threadId: 'a', starred: true },
+		{ type: 'leave-inbox', threadIds: ['a'], to: { kind: 'trash' } },
+		{ type: 'set-follow-up', captured: captured('a'), followUp: { kind: 'no-reply-needed' } },
+		{ type: 'hide', hideUntils: { b: { type: 'when-i-have-time', hiddenOn: NOW } } },
+		{ type: 'leave-inbox', threadIds: ['b'], to: { kind: 'archive' } },
+		{ type: 'create-bundle', bundle: bundle('h', ['d', 'e']) },
+		{ type: 'set-follow-up', captured: captured('gone'), followUp: { kind: 'untracked' } },
+		{ type: 'restore', threads: [captured('a')], removedLabelIds: ['TRASH'] },
+		{ type: 'leave-inbox', threadIds: ['d'], to: { kind: 'label', labelId: 'L' } },
+		{ type: 'set-starred', threadId: 'a', starred: false },
+	];
+
+	assert.deepEqual(applyActions(start, actions), actions.reduce(applyAction, start));
+});

@@ -27,7 +27,7 @@ test('renderIndexPage is an HTML document that loads the client bundle and its m
 	assert.match(html, /^<!DOCTYPE html>/);
 	assert.match(html, /<link rel="stylesheet" href="\/public\/assets\/styles-XYZ\.css"\/>/);
 	assert.match(html, /<script src="\/public\/assets\/main-ABC\.js"><\/script>/);
-	for (const id of ['thread-list-root', 'thread-viewer', 'later-picker', 'label-picker', 'settings-modal', 'sender-rule-root']) {
+	for (const id of ['thread-list-root', 'thread-viewer', 'later-picker', 'label-picker', 'settings-modal', 'sender-rule-root', 'waiting-changes-btn', 'waiting-changes-root']) {
 		assert.match(html, new RegExp(`id="${id}"`));
 	}
 });

@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import MimeNode from 'nodemailer/lib/mime-node/index.js';
+
 import { Thread } from '../models/thread.js';
 import { createRfc2822Service } from '../src/server/services/rfc2822_service.js';
 
@@ -14,13 +16,9 @@ function createLogger() {
 const FROM_BOB = { name: 'From', value: 'Bob <bob@example.com>' };
 const FROM_ME = { name: 'From', value: 'Me <me@example.com>' };
 
-// Builds a reply to a single-message thread with the given headers, and resolves
-// to the decoded MIME text (or rejects as the service does).
-async function buildReply({
-	headers = [FROM_BOB, { name: 'To', value: 'Me <me@example.com>' }],
-	body = 'Hello world',
-} = {}) {
-	const thread = new Thread({
+/** A thread of one message with these headers. */
+function replyableThread(headers = [FROM_BOB, { name: 'To', value: 'Me <me@example.com>' }]) {
+	return new Thread({
 		id: 'thread-1',
 		messages: [{
 			id: 'message-1',
@@ -31,6 +29,15 @@ async function buildReply({
 			payload: { mimeType: 'text/plain', body: { size: 0 }, headers },
 		}],
 	});
+}
+
+// Builds a reply to a single-message thread with the given headers, and resolves
+// to the decoded MIME text (or rejects as the service does).
+async function buildReply({
+	headers = [FROM_BOB, { name: 'To', value: 'Me <me@example.com>' }],
+	body = 'Hello world',
+} = {}) {
+	const thread = replyableThread(headers);
 	const service = createRfc2822Service({
 		threadRepository: { async readThread() { return thread; } },
 	});
@@ -196,4 +203,17 @@ test('buildRfc2822Message keeps links in any scheme and raw HTML comments in the
 	assert.match(html, /<a href="sms:123">call me<\/a>/);
 	assert.match(html, /<img src="cid:logo@x" alt="logo"/);
 	assert.match(html, /<!-- note -->/);
+});
+
+test('a failure to compose a mail is logged with what went wrong', async (t) => {
+	t.mock.method(MimeNode.prototype, 'build', async () => { throw new Error('bad header'); });
+	const logged = [];
+	const service = createRfc2822Service({ threadRepository: { async readThread() { return replyableThread(); } } });
+
+	await assert.rejects(service.buildRfc2822Message({
+		threadId: 'thread-1', body: 'Hi', inReplyTo: 'message-1', myEmail: 'me@example.com',
+		logger: { error: (message) => logged.push(message), warn() {} },
+	}));
+
+	assert.match(logged.join('\n'), /bad header/);
 });

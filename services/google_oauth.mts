@@ -1,4 +1,5 @@
 import type { AppConfig } from '../src/server/types/config.js';
+import { GOOGLE_REAUTH_REQUIRED_CODE } from '../src/shared/api_error_codes.js';
 import type { GoogleOAuthConfig, GoogleAuthStatusDto } from '../src/server/types/auth.js';
 
 const GOOGLE_ACCOUNTS_BASE_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
@@ -62,21 +63,30 @@ function isGoogleOAuthConfigured(config: AppConfig): boolean {
 
 function getGoogleAuthStatus(config: AppConfig): GoogleAuthStatusDto {
 	const googleOAuth = getGoogleOAuthConfig(config);
+	const connected = typeof googleOAuth.refreshToken === 'string' && googleOAuth.refreshToken.length > 0;
 	return {
 		configured: isGoogleOAuthConfigured(config),
-		connected: typeof googleOAuth.refreshToken === 'string' && googleOAuth.refreshToken.length > 0,
+		connected,
+		// Only a deliberate disconnect forgets the address.
+		signInExpired: !connected && Boolean(googleOAuth.connectedEmailAddress),
 		emailAddress: googleOAuth.connectedEmailAddress ?? null,
 		scopes: googleOAuth.scope ? googleOAuth.scope.split(' ') : [],
 	};
 }
 
-function clearGoogleTokens(config: AppConfig): void {
+/** For a sign-in that Google ended: keeps the address, so that clients keep what they hold of its mail. */
+function expireGoogleSignIn(config: AppConfig): void {
 	const googleOAuth = getGoogleOAuthConfig(config);
 	delete googleOAuth.refreshToken;
 	delete googleOAuth.accessToken;
 	delete googleOAuth.accessTokenExpiresAt;
 	delete googleOAuth.scope;
-	delete googleOAuth.connectedEmailAddress;
+}
+
+/** For a deliberate disconnect. */
+function clearGoogleTokens(config: AppConfig): void {
+	expireGoogleSignIn(config);
+	delete getGoogleOAuthConfig(config).connectedEmailAddress;
 }
 
 function getAuthorizationUrl(config: AppConfig, state: string, prompt?: string): string {
@@ -150,7 +160,7 @@ async function refreshAccessToken(config: AppConfig): Promise<TokenResponse> {
 	const googleOAuth = getGoogleOAuthConfig(config);
 	if (typeof googleOAuth.refreshToken !== 'string' || googleOAuth.refreshToken.length === 0) {
 		const error = new HttpError('Missing refresh token', 401, null);
-		error.code = 'GOOGLE_REAUTH_REQUIRED';
+		error.code = GOOGLE_REAUTH_REQUIRED_CODE;
 		throw error;
 	}
 	try {
@@ -170,7 +180,7 @@ async function refreshAccessToken(config: AppConfig): Promise<TokenResponse> {
 		if (error instanceof HttpError) {
 			const body = error.responseBody;
 			if (typeof body === 'object' && body !== null && (body as Record<string, unknown>).error === 'invalid_grant') {
-				error.code = 'GOOGLE_REAUTH_REQUIRED';
+				error.code = GOOGLE_REAUTH_REQUIRED_CODE;
 			}
 		}
 		throw error;
@@ -272,6 +282,7 @@ export {
 	clearGoogleTokens,
 	ensureValidAccessToken,
 	exchangeCodeForTokens,
+	expireGoogleSignIn,
 	getAuthorizationUrl,
 	getGoogleAuthStatus,
 	getGoogleOAuthConfig,

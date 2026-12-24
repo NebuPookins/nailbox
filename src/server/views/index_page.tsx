@@ -2,10 +2,10 @@ import type { ReactNode } from 'react';
 
 import { Head, renderPage } from './page.js';
 
-function Modal({ id, large = false, children }: { id: string; large?: boolean; children: ReactNode }) {
+function Modal({ id, large = false, scrollable = false, children }: { id: string; large?: boolean; scrollable?: boolean; children: ReactNode }) {
 	return (
 		<div id={id} className="modal fade" tabIndex={-1} role="dialog">
-			<div className={large ? 'modal-dialog modal-lg' : 'modal-dialog'}>
+			<div className={['modal-dialog', large ? 'modal-lg' : '', scrollable ? 'modal-dialog-scrollable' : ''].filter(Boolean).join(' ')}>
 				<div className="modal-content">{children}</div>
 			</div>
 		</div>
@@ -44,7 +44,10 @@ function IndexPage({ mainScriptPath, stylesheetPath }: IndexPageAssets) {
 							<i className="bi bi-gear-fill" />
 							{' Email Grouping Settings'}
 						</button>
-						<div id="mail-age-line" className="text-body-secondary small" role="status" />
+						<div id="mail-age-line" className="text-body-secondary small" role="status">
+							<span id="mail-age-status" />
+							<button type="button" id="waiting-changes-btn" className="btn btn-link btn-sm" aria-haspopup="dialog" hidden />
+						</div>
 						<div id="thread-list-root" />
 					</div>
 					<div id="thread-viewer" className="modal fade" tabIndex={-1} role="dialog">
@@ -71,6 +74,15 @@ function IndexPage({ mainScriptPath, stylesheetPath }: IndexPageAssets) {
 				</Modal>
 				<Modal id="grouping-rules-debug-modal" large>
 					<div id="grouping-rules-debug-root" />
+				</Modal>
+				<Modal id="waiting-changes-modal" scrollable>
+					<div className="modal-header">
+						<h4 className="modal-title">Changes waiting to be sent</h4>
+						<button type="button" className="btn-close" data-dismiss="modal" aria-label="Close" />
+					</div>
+					<div className="modal-body">
+						<div id="waiting-changes-root" />
+					</div>
 				</Modal>
 				<Modal id="sender-rule-modal">
 					<div id="sender-rule-root" />

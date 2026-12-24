@@ -9,6 +9,7 @@ import { HideUntilData } from '../models/hide_until.js';
 import { Thread } from '../models/thread.js';
 import { mailboxView } from '../src/shared/mailbox.js';
 import registerThreadRoutes from '../src/server/routes/thread_routes.js';
+import { fakeRoutes } from './support/fake_routes.js';
 import { createThreadRepository } from '../src/server/repositories/thread_repository.js';
 import { createThreadService } from '../src/server/services/thread_service.js';
 
@@ -496,4 +497,19 @@ test('the list derived from the mailbox groups the threads that can be processed
 		[['Starred', ['b1']], ['Work', ['b1']]],
 	);
 	assert.deepEqual(groups[0].items[0].memberThreads.map((member) => member.threadId), ['good', 'other']);
+});
+
+test('a failure to save a hide-until is logged with the error and the thread', async () => {
+	const routes = fakeRoutes();
+	const logged = [];
+	registerThreadRoutes(routes.app, {
+		config: {},
+		logger: { error: (message) => logged.push(message), info() {} },
+		hideUntils: { hideUntilIHaveTime: async () => { throw new Error('disk full'); } },
+	});
+
+	const res = await routes.call('PUT', (path) => path.includes('hideUntil'), { params: ['abc123'], body: { type: 'when-i-have-time', seenThrough: 1 } });
+
+	assert.equal(res.statusCode, 500);
+	assert.match(logged.join('\n'), /abc123[\s\S]*disk full/);
 });

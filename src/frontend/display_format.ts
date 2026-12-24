@@ -88,3 +88,16 @@ export function formatFileSize(bytes: number): string {
 		`1 ${FILE_SIZE_UNITS[exponent + 1]}` :
 		`${value} ${FILE_SIZE_UNITS[exponent]}`;
 }
+
+export function changeCount(count: number): string {
+	return count === 1 ? '1 change' : `${count} changes`;
+}
+
+export function threadCount(count: number): string {
+	return count === 1 ? '1 thread' : `${count} threads`;
+}
+
+/** For telling the user of waiting actions that are lost unasked. */
+export function droppedChanges(cause: string, count: number): string {
+	return `${cause}, so ${changeCount(count)} waiting to be sent ${count === 1 ? 'was' : 'were'} dropped.`;
+}

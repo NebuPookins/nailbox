@@ -5,11 +5,11 @@
 import { shuffleHourOf } from '../shared/hide_until.js';
 import type { MailboxAction } from '../shared/mailbox_actions.js';
 import type { Mailbox, ThreadListView } from '../shared/mailbox.js';
-import type { Result } from './api.js';
 import {
 	changeConfirmed,
 	changeFailed,
 	changesStarted,
+	changeWaiting,
 	currentMailbox,
 	initialThreadListState,
 	pendingStarThreadIds,
@@ -28,9 +28,9 @@ import { shownThreadIds } from './thread_data_state.js';
 /**
  * Ends started actions, all at once. succeeded is asked about each by its index
  * among those started: true keeps its effect as the server did it, false undoes
- * it, and undefined leaves it pending.
+ * it, 'waiting' keeps it until it can be sent, and undefined leaves it as it is.
  */
-export type SettleActions = (succeeded: (index: number) => boolean | undefined) => void;
+export type SettleActions = (succeeded: (index: number) => boolean | 'waiting' | undefined) => void;
 
 /** A mailbox GET that was sent. */
 export interface MailboxRequest {
@@ -52,13 +52,9 @@ export interface ThreadListStore {
 	/** Forgets everything, without rendering. */
 	discard(): void;
 	/** Shows the actions' effects at once. Returns what ends them. */
-	begin(actions: readonly MailboxAction[]): SettleActions;
-	/**
-	 * Shows the actions' effects at once, then keeps them or undoes them
-	 * depending on how the request ends. A rejected request counts as a failure
-	 * and is rethrown.
-	 */
-	run<T>(actions: readonly MailboxAction[], request: () => Promise<Result<T>>): Promise<Result<T>>;
+	begin(actions: readonly MailboxAction[], status?: 'in-flight' | 'waiting'): SettleActions;
+	/** Runs work, which begins and ends actions, rendering once after all of it. */
+	batch<T>(work: () => T): T;
 	/**
 	 * Re-renders as of the current time. Returns whether the clock hour changed
 	 * since the last tick, which calls for a new mailbox.
@@ -81,13 +77,25 @@ export function createThreadListStore({ now, render }: {
 	};
 	let savedList: { readonly from: ThreadListState['snapshot']; readonly threadIds: readonly string[] } | null = null;
 
+	let batching = false;
+	let renderOwed = false;
+
+	/** Renders after a change to the pending actions, unless one is due at the end of a batch. */
+	function renderChange(): void {
+		if (batching) {
+			renderOwed = true;
+		} else if (state.snapshot !== null) {
+			renderView();
+		}
+	}
+
 	function renderView(animateRemovals: boolean = true): ThreadListView {
 		const view = threadListView(state, now());
 		render(view, pendingStarThreadIds(state), animateRemovals);
 		return view;
 	}
 
-	function begin(actions: readonly MailboxAction[]): SettleActions {
+	function begin(actions: readonly MailboxAction[], status: 'in-flight' | 'waiting' = 'in-flight'): SettleActions {
 		const changes = actions.map(function(action): ActionToStart {
 			nextChangeNumber += 1;
 			return { id: 'change-' + nextChangeNumber, action };
@@ -95,22 +103,42 @@ export function createThreadListStore({ now, render }: {
 		if (changes.length === 0) {
 			return function() {};
 		}
-		state = changesStarted(state, changes);
-		renderView();
+		state = changesStarted(state, changes, status);
+		renderChange();
 		return function(succeeded) {
 			const outcomes = changes.flatMap(function({ id, action }, index) {
 				const outcome = succeeded(index);
 				return outcome === undefined ? [] : [{ id, action, outcome }];
 			});
+			const held = state.pending.length;
 			state = outcomes.reduce(function(next, { id, outcome }) {
+				if (outcome === 'waiting') {
+					return changeWaiting(next, id);
+				}
 				return outcome ? changeConfirmed(next, id) : changeFailed(next, id);
 			}, state);
 			// A confirmed action stays applied, so the list only changes if one
 			// is undone, or a star stops being pending.
-			if (outcomes.some(function({ action, outcome }) { return !outcome || action.type === 'set-starred'; })) {
-				renderView();
+			if (state.pending.length !== held || outcomes.some(function({ action }) { return action.type === 'set-starred'; })) {
+				renderChange();
 			}
 		};
+	}
+
+	function batch<T>(work: () => T): T {
+		if (batching) {
+			return work();
+		}
+		batching = true;
+		try {
+			return work();
+		} finally {
+			batching = false;
+			if (renderOwed) {
+				renderOwed = false;
+				renderChange();
+			}
+		}
 	}
 
 	return {
@@ -143,19 +171,7 @@ export function createThreadListStore({ now, render }: {
 			state = snapshotDiscarded(state);
 		},
 		begin,
-		async run<T>(actions: readonly MailboxAction[], request: () => Promise<Result<T>>): Promise<Result<T>> {
-			const settle = begin(actions);
-			let result: Result<T>;
-			try {
-				result = await request();
-			} catch (error) {
-				console.error('Request for a list action threw', { actions }, error);
-				settle(function() { return false; });
-				throw error;
-			}
-			settle(function() { return result.ok; });
-			return result;
-		},
+		batch,
 		tick: function() {
 			if (state.snapshot !== null) {
 				renderView();

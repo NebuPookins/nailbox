@@ -18,6 +18,8 @@ import {
 	addAnnouncement,
 	currentAnnouncement,
 	emptyLog,
+	INITIAL_STRIP,
+	stripAfter,
 	olderAnnouncements,
 	updateAnnouncement,
 	type Announcement,
@@ -60,6 +62,7 @@ interface FooterUi {
 // entry last flashed (so re-renders don't re-trigger the flash), and the mounted footer.
 let state: AnnouncementLogState = emptyLog();
 let panelOpen = false;
+let strip = INITIAL_STRIP;
 let flashedEntry: Announcement | null = null;
 // What the DOM currently shows, so render() only rebuilds the parts that changed. Rebuilding
 // would destroy a focused or hovered action button. undefined = not rendered yet.
@@ -67,13 +70,19 @@ let renderedCurrent: Announcement | null | undefined;
 let renderedHistory: readonly Announcement[] | null = null;
 let mounted: FooterUi | null = null;
 
+function noteStrip(next: AnnouncementLogState): void {
+	strip = stripAfter(strip, { before: currentAnnouncement(state), after: currentAnnouncement(next), now: Date.now(), isHistoryOpen: panelOpen });
+}
+
 function setState(ui: FooterUi, next: AnnouncementLogState): void {
+	noteStrip(next);
 	state = next;
 	render(ui);
 }
 
 function setPanelOpen(ui: FooterUi, open: boolean): void {
 	panelOpen = open;
+	noteStrip(state);
 	render(ui);
 }
 
@@ -199,7 +208,9 @@ function render(ui: FooterUi): void {
 	}
 
 	ui.toggle.textContent = (open ? '\u25BE' : '\u25B4') + (older.length > 0 ? ' ' + older.length : '');
-	ui.toggle.setAttribute('aria-label', open ? 'Hide earlier messages' : 'Show earlier messages');
+	const label = open ? 'Hide earlier messages' : 'Show earlier messages';
+	ui.toggle.setAttribute('aria-label', strip.hasMissedError ? label + ", including errors you haven't seen" : label);
+	ui.toggle.classList.toggle('btn-danger', strip.hasMissedError);
 	ui.toggle.setAttribute('aria-expanded', String(open));
 	ui.toggle.disabled = older.length === 0;
 

@@ -95,9 +95,13 @@ export function mountLaterPickerIsland({ container, notify, onDismiss }: MountLa
 		targetId: null,
 	};
 
+	// Each open starts afresh, whatever the last one was still waiting for.
+	let openCount = 0;
+
 	function renderApp() {
 		root.render(
 			<LaterPickerApp
+				key={openCount}
 				notify={notify}
 				onDismiss={onDismiss}
 				state={state}
@@ -116,11 +120,13 @@ export function mountLaterPickerIsland({ container, notify, onDismiss }: MountLa
 		open({ onHideThread, threadId }: { onHideThread: (threadId: string, hideUntil: HideUntilValue) => Promise<void>; threadId: string }) {
 			state.onHide = onHideThread;
 			state.targetId = threadId;
+			openCount++;
 			renderApp();
 		},
 		openForBundle({ bundleId, onHideBundle }: { bundleId: string; onHideBundle: (bundleId: string, hideUntil: HideUntilValue) => Promise<void> }) {
 			state.onHide = onHideBundle;
 			state.targetId = bundleId;
+			openCount++;
 			renderApp();
 		},
 		unmount() {

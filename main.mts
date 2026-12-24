@@ -19,7 +19,7 @@ import { createRfc2822Service } from './src/server/services/rfc2822_service.js';
 import hideUntilRepository from './src/server/repositories/hide_until_repository.js';
 import lastRefreshedRepository from './src/server/repositories/last_refreshed_repository.js';
 import {
-	clearGoogleTokens,
+	expireGoogleSignIn,
 	getGoogleAuthStatus,
 	gmailApiRequest,
 	isGoogleOAuthConfigured,
@@ -42,7 +42,9 @@ import { startFollowUpReminderWatcher } from './src/server/services/follow_up_re
 import { DEFAULT_FOLLOW_UP_BUSINESS_DAYS } from './src/shared/follow_up.js';
 import { parseRuntimeSettings, type RuntimeSettings } from './src/server/settings/runtime_settings.js';
 import { createRequestGuardMiddleware, guardUpgrade } from './src/server/security/request_guard.js';
+import { createAccountGuard } from './src/server/security/account_guard.js';
 import { createShutdownHandler } from './src/server/services/shutdown.js';
+import { GOOGLE_AUTH_MISCONFIGURED_CODE, GOOGLE_REAUTH_REQUIRED_CODE } from './src/shared/api_error_codes.js';
 
 const DEFAULT_CONFIG: {port: number} = {
 	port: 3000,
@@ -80,12 +82,12 @@ async function withGmailApi<T>(
 	fnCallback: (gmailRequest: GmailRequest) => Promise<T>,
 ): Promise<T | null> {
 	if (!isGoogleOAuthConfigured(config)) {
-		makeGoogleAuthErrorResponse(res, 'GOOGLE_AUTH_MISCONFIGURED', 'Google OAuth is not configured.', 503);
+		makeGoogleAuthErrorResponse(res, GOOGLE_AUTH_MISCONFIGURED_CODE, 'Google OAuth is not configured.', 503);
 		return null;
 	}
 	const authStatus = getGoogleAuthStatus(config);
 	if (!authStatus.connected) {
-		makeGoogleAuthErrorResponse(res, 'GOOGLE_REAUTH_REQUIRED', 'Google authorization is required.');
+		makeGoogleAuthErrorResponse(res, GOOGLE_REAUTH_REQUIRED_CODE, 'Google authorization is required.');
 		return null;
 	}
 	try {
@@ -93,14 +95,14 @@ async function withGmailApi<T>(
 		return result;
 	} catch (error) {
 		const err = error as Error & {code?: string; status?: number};
-		if (err.code === 'GOOGLE_REAUTH_REQUIRED') {
-			clearGoogleTokens(config);
+		if (err.code === GOOGLE_REAUTH_REQUIRED_CODE) {
+			expireGoogleSignIn(config);
 			await saveConfig();
-			makeGoogleAuthErrorResponse(res, 'GOOGLE_REAUTH_REQUIRED', 'Google authorization expired or was revoked.');
+			makeGoogleAuthErrorResponse(res, GOOGLE_REAUTH_REQUIRED_CODE, 'Google authorization expired or was revoked.');
 			return null;
 		}
 		if (err.status === 401) {
-			makeGoogleAuthErrorResponse(res, 'GOOGLE_REAUTH_REQUIRED', 'Google authorization failed.');
+			makeGoogleAuthErrorResponse(res, GOOGLE_REAUTH_REQUIRED_CODE, 'Google authorization failed.');
 			return null;
 		}
 		throw error;
@@ -122,8 +124,8 @@ async function withBackgroundGmailApi<T>(
 		return result;
 	} catch (error) {
 		const err = error as Error & {code?: string; status?: number};
-		if (err.code === 'GOOGLE_REAUTH_REQUIRED' || err.status === 401) {
-			clearGoogleTokens(config);
+		if (err.code === GOOGLE_REAUTH_REQUIRED_CODE || err.status === 401) {
+			expireGoogleSignIn(config);
 			await saveConfig();
 			logger.warn('Google authorization expired for background Gmail polling.');
 			return null;
@@ -207,6 +209,7 @@ app.use(function (req: Request, res: Response, next: NextFunction) {
 	logger.info(util.format("%s %s => %s %s %s", new Date().toISOString(), req.ip, req.protocol, req.method, req.url));
 	next();
 });
+app.use(createAccountGuard(() => getGoogleAuthStatus(config).emailAddress, logger));
 
 const routeDependencies = {
 	bundles,

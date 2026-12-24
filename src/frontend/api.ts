@@ -3,6 +3,7 @@ import type { GroupingRulesConfig } from '../shared/types/grouping_rules.js';
 import type { SeenThread } from './seen_thread.js';
 import { NOTHING_CHANGED_OFFLINE, OfflineError, type Connection } from './connection.js';
 import { z } from 'zod';
+import { ACCOUNT_HEADER } from '../shared/account_header.js';
 import { RENDER_MODES, type RenderMode } from '../server/types/config.js';
 
 interface ApiError extends Error {
@@ -20,7 +21,7 @@ interface RequestOptions {
 	cache?: RequestCache;
 	/** Called when the response headers, and each chunk of the body, arrive. */
 	onProgress?: () => void;
-	/** Gives up, as unreachable, if the answer takes longer. Never for actions. */
+	/** Gives up, as unreachable, if the answer takes longer. For actions, only those that are safe to repeat. */
 	timeLimitMs?: number;
 }
 
@@ -28,6 +29,7 @@ interface RequestOptions {
 export type ApiConnection = Pick<Connection, 'isOffline' | 'report'>;
 
 export const AUTH_STATUS_TIME_LIMIT_MS = 8_000;
+export const ACTION_TIME_LIMIT_MS = 60_000;
 
 /** Statuses a proxy answers with when it can't reach the server behind it. */
 const GATEWAY_STATUSES: readonly number[] = [502, 503, 504];
@@ -47,10 +49,13 @@ function isFromNailbox(responseBody: JsonValue): boolean {
 		&& ('code' in responseBody || 'humanErrorMessage' in responseBody);
 }
 
-export type HideUntilValue =
+export const hideUntilValueSchema = z.discriminatedUnion('type', [
 	/** value is a Unix timestamp in milliseconds. */
-	| {type: 'timestamp'; value: number}
-	| {type: 'when-i-have-time'};
+	z.object({type: z.literal('timestamp'), value: z.number()}),
+	z.object({type: z.literal('when-i-have-time')}),
+]);
+
+export type HideUntilValue = z.infer<typeof hideUntilValueSchema>;
 
 export interface Rfc2822Payload {
 	myEmail: string;
@@ -154,26 +159,28 @@ const followUpSchema = z.discriminatedUnion('kind', [
 	z.object({kind: z.literal('waiting'), raiseAt: z.number(), hiddenUntilRaised: z.boolean()}),
 ]);
 
-const setHideUntilSchema = z.discriminatedUnion('type', [
+export const setHideUntilSchema = z.discriminatedUnion('type', [
 	z.object({type: z.literal('timestamp'), value: z.union([z.string(), z.number()]), hiddenOn: z.number(), seenThrough: z.number().optional()}),
 	z.object({type: z.literal('when-i-have-time'), hiddenOn: z.number(), seenThrough: z.number().optional()}),
 ]);
 
+export const mailboxThreadSchema = z.object({
+	threadId: z.string(),
+	senders: z.array(personSchema),
+	receivers: z.array(personSchema),
+	lastUpdated: z.number(),
+	lastReceived: z.number().nullable(),
+	subject: z.string(),
+	snippet: z.string().nullable(),
+	messageIds: z.array(z.string()),
+	labelIds: z.array(z.string()),
+	totalTimeToReadSeconds: z.number(),
+	recentMessageReadTimeSeconds: z.number(),
+	followUp: followUpSchema,
+});
+
 export const mailboxSchema: z.ZodType<Mailbox> = z.object({
-	threads: z.array(z.object({
-		threadId: z.string(),
-		senders: z.array(personSchema),
-		receivers: z.array(personSchema),
-		lastUpdated: z.number(),
-		lastReceived: z.number().nullable(),
-		subject: z.string(),
-		snippet: z.string().nullable(),
-		messageIds: z.array(z.string()),
-		labelIds: z.array(z.string()),
-		totalTimeToReadSeconds: z.number(),
-		recentMessageReadTimeSeconds: z.number(),
-		followUp: followUpSchema,
-	})),
+	threads: z.array(mailboxThreadSchema),
 	hideUntils: z.record(z.string(), setHideUntilSchema),
 	bundles: z.array(z.object({
 		bundleId: z.string(),
@@ -200,6 +207,8 @@ const attachmentResponseSchema = z.object({
 const authStatusResponseSchema = z.object({
 	configured: z.boolean().optional(),
 	connected: z.boolean().optional(),
+	/** Not connected because Google ended the sign-in; emailAddress says whose it was. */
+	signInExpired: z.boolean().optional(),
 	emailAddress: z.string().nullable().optional(),
 	scopes: z.array(z.string()).optional(),
 });
@@ -265,10 +274,14 @@ const notARealReplyResponseSchema = z.object({
 });
 
 /** Which members of a bundle left the inbox, were kept as unseen, or failed. */
-const bundleRemovalResponseSchema = z.object({
+export const bundleRemovalResponseSchema = z.object({
 	threadIds: z.array(z.string()),
 	skippedThreadIds: z.array(z.string()),
 	failedThreadIds: z.array(z.string()),
+	/** Those of the failed that may succeed later. */
+	retryableThreadIds: z.array(z.string()).default([]),
+	/** Those of threadIds that had left the inbox before the request. */
+	alreadyOutThreadIds: z.array(z.string()).default([]),
 });
 
 /** What a move did that its undo must reverse. */
@@ -377,8 +390,8 @@ type SeenMessageIds = SeenThread['messageIds'];
 type SeenMessageIdsByThreadId = Readonly<Record<string, SeenMessageIds>>;
 
 /** A request that takes a bundle's members out of the inbox. */
-async function removeBundleFromInbox(request: Request, url: string, body: object): Promise<Result<BundleRemovalResponse>> {
-	const result = await request(url, {body: JSON.stringify(body), method: 'POST'});
+async function removeBundleFromInbox(act: Request, url: string, body: object): Promise<Result<BundleRemovalResponse>> {
+	const result = await act(url, {body: JSON.stringify(body), method: 'POST'});
 	if (!result.ok) return result;
 	const parseResult = bundleRemovalResponseSchema.safeParse(result.value);
 	if (!parseResult.success) {
@@ -388,25 +401,29 @@ async function removeBundleFromInbox(request: Request, url: string, body: object
 	return { ok: true, value: parseResult.data };
 }
 
-export function createAppApi(connection: ApiConnection) {
+/** account is whom the triage actions are meant for, so that the server can refuse them if it holds another's. */
+export function createAppApi(connection: ApiConnection, account: string | null = null) {
 	const request: Request = (url, options) => requestVia(connection, url, options);
+	const accountHeaders: Record<string, string> = account === null ? {} : {[ACCOUNT_HEADER]: encodeURIComponent(account)};
+	/** For the triage actions, which the server lets be sent again. */
+	const act: Request = (url, options) => request(url, {...options, headers: accountHeaders, timeLimitMs: ACTION_TIME_LIMIT_MS});
 	return {
 		addLabelToBundle(bundleId: string, labelId: string, seenMessageIdsByThreadId: SeenMessageIdsByThreadId): Promise<Result<BundleRemovalResponse>> {
-			return removeBundleFromInbox(request, `/api/bundles/${bundleId}/label`, {labelId, seenMessageIdsByThreadId});
+			return removeBundleFromInbox(act, `/api/bundles/${bundleId}/label`, {labelId, seenMessageIdsByThreadId});
 		},
 		archiveBundle(bundleId: string, seenMessageIdsByThreadId: SeenMessageIdsByThreadId): Promise<Result<BundleRemovalResponse>> {
-			return removeBundleFromInbox(request, `/api/bundles/${bundleId}/archive`, {seenMessageIdsByThreadId});
+			return removeBundleFromInbox(act, `/api/bundles/${bundleId}/archive`, {seenMessageIdsByThreadId});
 		},
 		/** Fails if the thread has a message that isn't in seenMessageIds, as do deleteThread, markThreadAsSpam and moveThreadToLabel. */
 		archiveThread(threadId: string, seenMessageIds: SeenMessageIds): Promise<Result<JsonValue>> {
-			return request(`/api/threads/${threadId}/archive`, {
+			return act(`/api/threads/${threadId}/archive`, {
 				body: JSON.stringify({seenMessageIds}),
 				method: 'POST',
 			});
 		},
 		/** Repeating it with the same id and threads doesn't create a second bundle. */
 		createBundle(bundleId: string, threadIds: readonly string[]): Promise<Result<CreateBundleResponse>> {
-			return request('/api/bundles', {
+			return act('/api/bundles', {
 				body: JSON.stringify({bundleId, threadIds}),
 				method: 'POST',
 			}).then(result => {
@@ -420,7 +437,7 @@ export function createAppApi(connection: ApiConnection) {
 			});
 		},
 		deleteBundle(bundleId: string): Promise<Result<JsonValue>> {
-			return request(`/api/bundles/${bundleId}`, {
+			return act(`/api/bundles/${bundleId}`, {
 				method: 'DELETE',
 			});
 		},
@@ -429,14 +446,14 @@ export function createAppApi(connection: ApiConnection) {
 			if (mergeBundleIds && mergeBundleIds.length > 0) {
 				payload.mergeBundleIds = mergeBundleIds;
 			}
-			return request(`/api/bundles/${bundleId}`, {
+			return act(`/api/bundles/${bundleId}`, {
 				body: JSON.stringify(payload),
 				method: 'PUT',
 			});
 		},
 		/** seenThroughByThreadId holds each member's lastUpdated as the user saw it. */
 		hideBundle(bundleId: string, hideUntil: HideUntilValue, seenThroughByThreadId: Readonly<Record<string, number>>): Promise<Result<JsonValue>> {
-			return request(`/api/bundles/${bundleId}/hideUntil`, {
+			return act(`/api/bundles/${bundleId}/hideUntil`, {
 				body: JSON.stringify({...hideUntil, seenThroughByThreadId}),
 				method: 'PUT',
 			});
@@ -457,7 +474,7 @@ export function createAppApi(connection: ApiConnection) {
 			});
 		},
 		deleteThread(threadId: string, seenMessageIds: SeenMessageIds): Promise<Result<JsonValue>> {
-			return request(`/api/threads/${threadId}/trash`, {
+			return act(`/api/threads/${threadId}/trash`, {
 				body: JSON.stringify({seenMessageIds}),
 				method: 'POST',
 			});
@@ -507,7 +524,7 @@ export function createAppApi(connection: ApiConnection) {
 		},
 		/** seenThrough is the thread's lastUpdated as the user saw it. */
 		hideThread(threadId: string, hideUntil: HideUntilValue, seenThrough: number): Promise<Result<JsonValue>> {
-			return request(`/api/threads/${threadId}/hideUntil`, {
+			return act(`/api/threads/${threadId}/hideUntil`, {
 				body: JSON.stringify({...hideUntil, seenThrough}),
 				method: 'PUT',
 			});
@@ -595,40 +612,42 @@ export function createAppApi(connection: ApiConnection) {
 			});
 		},
 		markThreadAsSpam(threadId: string, seenMessageIds: SeenMessageIds): Promise<Result<JsonValue>> {
-			return request(`/api/threads/${threadId}/spam`, {
+			return act(`/api/threads/${threadId}/spam`, {
 				body: JSON.stringify({seenMessageIds}),
 				method: 'POST',
 			});
 		},
-		starThread(threadId: string): Promise<Result<JsonValue>> {
-			return request(`/api/threads/${threadId}/star`, {
+		/** Stars the latest of the messages the user had seen. */
+		starThread(threadId: string, seenMessageIds: SeenMessageIds): Promise<Result<JsonValue>> {
+			return act(`/api/threads/${threadId}/star`, {
+				body: JSON.stringify({seenMessageIds}),
 				method: 'POST',
 			});
 		},
 		unstarThread(threadId: string): Promise<Result<JsonValue>> {
-			return request(`/api/threads/${threadId}/unstar`, {
+			return act(`/api/threads/${threadId}/unstar`, {
 				method: 'POST',
 			});
 		},
 		untrashThread(threadId: string): Promise<Result<JsonValue>> {
-			return request(`/api/threads/${threadId}/untrash`, {
+			return act(`/api/threads/${threadId}/untrash`, {
 				method: 'POST',
 			});
 		},
 		unarchiveThread(threadId: string): Promise<Result<JsonValue>> {
-			return request(`/api/threads/${threadId}/unarchive`, {
+			return act(`/api/threads/${threadId}/unarchive`, {
 				method: 'POST',
 			});
 		},
 		unspamThread(threadId: string): Promise<Result<JsonValue>> {
-			return request(`/api/threads/${threadId}/unspam`, {
+			return act(`/api/threads/${threadId}/unspam`, {
 				method: 'POST',
 			});
 		},
 		/** Resolves to what the move did, for unmoveThread to undo it. */
-		moveThreadToLabel(threadId: string, labelId: string, seenMessageIds: SeenMessageIds): Promise<Result<MoveThreadResponse>> {
-			return request(`/api/threads/${threadId}/move`, {
-				body: JSON.stringify({labelId, seenMessageIds}),
+		moveThreadToLabel(threadId: string, labelId: string, seenMessageIds: SeenMessageIds, sawLabel?: boolean): Promise<Result<MoveThreadResponse>> {
+			return act(`/api/threads/${threadId}/move`, {
+				body: JSON.stringify({labelId, seenMessageIds, sawLabel}),
 				method: 'POST',
 			}).then(result => {
 				if (!result.ok) return result;
@@ -640,25 +659,27 @@ export function createAppApi(connection: ApiConnection) {
 		},
 		/** Puts a moved thread back in the inbox and removes the labels the move added. */
 		unmoveThread(threadId: string, move: MoveThreadResponse): Promise<Result<JsonValue>> {
-			return request(`/api/threads/${threadId}/unmove`, {
+			return act(`/api/threads/${threadId}/unmove`, {
 				body: JSON.stringify(move),
 				method: 'POST',
 			});
 		},
 		/** Stops the follow-up reminder for my latest message in the thread. */
-		markNoReplyNeeded(threadId: string): Promise<Result<JsonValue>> {
-			return request(`/api/threads/${threadId}/no-reply-needed`, {
+		markNoReplyNeeded(threadId: string, seenMessageIds: SeenMessageIds): Promise<Result<JsonValue>> {
+			return act(`/api/threads/${threadId}/no-reply-needed`, {
+				body: JSON.stringify({seenMessageIds}),
 				method: 'POST',
 			});
 		},
 		unmarkNoReplyNeeded(threadId: string): Promise<Result<JsonValue>> {
-			return request(`/api/threads/${threadId}/no-reply-needed/undo`, {
+			return act(`/api/threads/${threadId}/no-reply-needed/undo`, {
 				method: 'POST',
 			});
 		},
-		/** Makes the replies to my latest message stop counting; resolves to the ids of the messages ignored. */
-		markNotARealReply(threadId: string): Promise<Result<NotARealReplyResponse>> {
-			return request(`/api/threads/${threadId}/not-a-real-reply`, {
+		/** Makes these replies to my latest message stop counting; resolves to the ids of the messages ignored. */
+		markNotARealReply(threadId: string, messageIds: readonly string[]): Promise<Result<NotARealReplyResponse>> {
+			return act(`/api/threads/${threadId}/not-a-real-reply`, {
+				body: JSON.stringify({messageIds}),
 				method: 'POST',
 			}).then(result => {
 				if (!result.ok) return result;
@@ -669,7 +690,7 @@ export function createAppApi(connection: ApiConnection) {
 			});
 		},
 		unmarkNotARealReply(threadId: string, messageIds: string[]): Promise<Result<JsonValue>> {
-			return request(`/api/threads/${threadId}/not-a-real-reply/undo`, {
+			return act(`/api/threads/${threadId}/not-a-real-reply/undo`, {
 				body: JSON.stringify({messageIds}),
 				method: 'POST',
 			});

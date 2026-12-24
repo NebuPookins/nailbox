@@ -443,7 +443,7 @@ test('refreshSingleThreadFromGmail removes a 404ed thread from its bundle', asyn
 		bundles: fakeBundles,
 	});
 
-	assert.deepEqual(result, {status: 200, changed: true});
+	assert.deepEqual(result, {status: 200, changed: true, gone: true});
 	assert.deepEqual(bundle.threadIds, ['other-thread', 'third-thread']);
 	assert.ok(saved, 'expected bundles.save() to be called');
 });

@@ -3,9 +3,11 @@
  * the browser and in memory in tests. Every method rejects on failure.
  */
 
-export type StoreName = 'mailbox' | 'settings' | 'threadIndex' | 'threads';
+export type StoreName = 'mailbox' | 'settings' | 'threadIndex' | 'threads' | 'queue';
 
-export const STORE_NAMES: readonly StoreName[] = ['mailbox', 'settings', 'threadIndex', 'threads'];
+/** The stores that hold the mail, as opposed to the actions waiting to be sent. */
+export const MAIL_STORES: readonly StoreName[] = ['mailbox', 'settings', 'threadIndex', 'threads'];
+export const STORE_NAMES: readonly StoreName[] = [...MAIL_STORES, 'queue'];
 
 export type Write =
 	| {readonly kind: 'put'; readonly store: StoreName; readonly key: string; readonly value: unknown}
@@ -22,6 +24,6 @@ export interface MailStorage {
 	 * that another tab can't write in between. undefined leaves it as it is.
 	 */
 	update(store: StoreName, key: string, change: (existing: unknown) => unknown): Promise<void>;
-	/** Deletes every record of every store. */
-	clear(): Promise<void>;
+	/** Deletes every record of these stores, in one transaction. */
+	clear(stores: readonly StoreName[]): Promise<void>;
 }

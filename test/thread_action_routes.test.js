@@ -550,7 +550,7 @@ test('thread star route stars only the latest message that is not a draft or tra
 	const { app, gmailRequests, savedPayloads, notifications } = registerWithRecordingGmail(gmailThread);
 	const res = createFakeResponse();
 
-	await findPostHandler(app, '/^\\/api\\/threads\\/([a-z0-9]+)\\/star$/')({ params: ['abc123'] }, res);
+	await findPostHandler(app, '/^\\/api\\/threads\\/([a-z0-9]+)\\/star$/')({ params: ['abc123'], body: { seenMessageIds: ['first', 'latest', 'draft', 'trashed'] } }, res);
 
 	const modifications = gmailRequests.filter((request) => request.method === 'POST');
 	assert.deepEqual(modifications.map(({ path, json }) => ({ path, json })), [
@@ -580,8 +580,9 @@ test('thread star route fails without changing Gmail when the thread has no mess
 	const { app, gmailRequests } = registerWithRecordingGmail({ id: 'abc123', messages: [{ id: 'draft', labelIds: ['DRAFT'] }] });
 	const res = createFakeResponse();
 
-	await findPostHandler(app, '/^\\/api\\/threads\\/([a-z0-9]+)\\/star$/')({ params: ['abc123'] }, res);
+	await findPostHandler(app, '/^\\/api\\/threads\\/([a-z0-9]+)\\/star$/')({ params: ['abc123'], body: { seenMessageIds: ['first', 'latest', 'draft', 'trashed'] } }, res);
 
 	assert.equal(gmailRequests.filter((request) => request.method === 'POST').length, 0);
-	assert.equal(res.sentStatus, 500);
+	assert.equal(res.statusCode, 409);
+	assert.equal(res.body.code, 'NOTHING_TO_STAR');
 });

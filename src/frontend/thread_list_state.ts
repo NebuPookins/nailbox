@@ -2,7 +2,7 @@
  * What the thread list shows: the server's latest mailbox, with the user's
  * actions that it may not reflect yet applied to it.
  */
-import {applyAction, type MailboxAction} from '../shared/mailbox_actions.js';
+import {applyActions, type MailboxAction} from '../shared/mailbox_actions.js';
 import {threadListViewOf, type Mailbox, type ThreadListView} from '../shared/mailbox.js';
 
 /** How many rows each group on the main page shows. */
@@ -24,10 +24,11 @@ export interface ActionToStart {
 
 /**
  * An action the user took that the latest server mailbox may not reflect yet.
- * In-flight: the server has not confirmed it. Confirmed: it has, as of `confirmedAt`.
+ * In-flight: the server has not confirmed it. Waiting: it is saved, to be sent
+ * later. Confirmed: the server has it, as of `confirmedAt`.
  */
 export type PendingChange =
-	| ActionToStart & { readonly status: 'in-flight' }
+	| ActionToStart & { readonly status: 'in-flight' | 'waiting' }
 	| ActionToStart & { readonly status: 'confirmed'; readonly confirmedAt: Tick };
 
 export interface ServerSnapshot {
@@ -48,10 +49,20 @@ export function initialThreadListState(): ThreadListState {
 	return { clock: toTick(0), snapshot: null, pending: [] };
 }
 
-export function changesStarted(state: ThreadListState, changes: readonly ActionToStart[]): ThreadListState {
+export function changesStarted(state: ThreadListState, changes: readonly ActionToStart[], status: 'in-flight' | 'waiting' = 'in-flight'): ThreadListState {
 	return {
 		...state,
-		pending: [...state.pending, ...changes.map(function(change): PendingChange { return { ...change, status: 'in-flight' }; })],
+		pending: [...state.pending, ...changes.map(function(change): PendingChange { return { ...change, status }; })],
+	};
+}
+
+/** The action is not being sent for now, so it no longer blocks its toggle. */
+export function changeWaiting(state: ThreadListState, id: string): ThreadListState {
+	return {
+		...state,
+		pending: state.pending.map(function(change): PendingChange {
+			return change.id === id && change.status === 'in-flight' ? { ...change, status: 'waiting' } : change;
+		}),
 	};
 }
 
@@ -62,7 +73,7 @@ export function changeConfirmed(state: ThreadListState, id: string): ThreadListS
 		...state,
 		clock: confirmedAt,
 		pending: state.pending.map(function(change): PendingChange {
-			return change.id === id && change.status === 'in-flight'
+			return change.id === id && change.status !== 'confirmed'
 				? { ...change, status: 'confirmed', confirmedAt }
 				: change;
 		}),
@@ -89,7 +100,7 @@ export function snapshotReceived(state: ThreadListState, mailbox: Mailbox, reque
 		snapshot: { mailbox, requestedAt, askedAt },
 		// A GET sent after the server finished the action is authoritative about it.
 		pending: state.pending.filter(function(change) {
-			return change.status === 'in-flight' || change.confirmedAt >= requestedAt;
+			return change.status !== 'confirmed' || change.confirmedAt >= requestedAt;
 		}),
 	};
 }
@@ -106,10 +117,20 @@ export function snapshotDiscarded(state: ThreadListState): ThreadListState {
 
 /** The server's latest mailbox with every pending action applied, in the order the user took them. */
 export function currentMailbox(state: ThreadListState): Mailbox | null {
-	return state.snapshot === null
-		? null
-		: state.pending.reduce(function(mailbox, change) { return applyAction(mailbox, change.action); }, state.snapshot.mailbox);
+	if (state.snapshot === null) {
+		return null;
+	}
+	// Many actions may be waiting, and this is asked several times per change.
+	const known = currentMailboxes.get(state);
+	if (known !== undefined) {
+		return known;
+	}
+	const mailbox = applyActions(state.snapshot.mailbox, state.pending.map(function(change) { return change.action; }));
+	currentMailboxes.set(state, mailbox);
+	return mailbox;
 }
+
+const currentMailboxes = new WeakMap<ThreadListState, Mailbox>();
 
 /**
  * What to show as of `now`; nothing before the first snapshot arrives. The

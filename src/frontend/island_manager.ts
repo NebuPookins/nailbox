@@ -8,6 +8,7 @@ import type { GroupingRulesApi, HideUntilValue } from './api.js';
 import type { SeenBundle, SeenThread } from './seen_thread.js';
 import type { GroupingRulesDebugIsland } from './grouping_rules_debug_island.js';
 import type { SenderRuleIsland } from './sender_rule_island.js';
+import type { WaitingChangesIsland } from './waiting_changes_island.js';
 
 interface LabelData {
 	id: string;
@@ -68,6 +69,7 @@ interface FrontendApi {
 	mountSenderRulePicker?(opts: { container: Element; api: GroupingRulesApi; showModal: () => void; hideModal: () => void; onSaved: () => void }): SenderRuleIsland;
 	mountLaterPickerIsland?(opts: { container: Element; notify: Notify; onDismiss?: () => void }): LaterPickerIsland;
 	mountLabelPickerIsland?(opts: { container: Element; notify: Notify; onDismiss?: () => void; onMoveThread?: (threadId: string, labelId: string, seen: SeenThread | null) => Promise<{ ok: boolean } | undefined>; onMoveBundle?: (bundleId: string, labelId: string, seen: SeenBundle) => Promise<void> }): LabelPickerIsland;
+	mountWaitingChangesIsland?(opts: { container: Element; onUndo: (id: string) => void }): WaitingChangesIsland;
 	mountThreadListIsland?(opts: {
 		container: Element;
 		onAddSenderRule: (senderEmail: string) => void;
@@ -86,20 +88,20 @@ interface FrontendApi {
 		onOpenLabelPickerForBundle: (payload: BundleLaterPickerPayload) => void;
 		onUngroup: (bundleId: string) => void;
 		onDebugGrouping: (item: ThreadRowItem) => void;
-		refuseWhileOffline: () => boolean;
 	}): ThreadListIsland;
 }
 
 export function createIslandManager({
 	frontendApi,
 	groupingRulesApi,
-	refuseWhileOffline,
 	groupingRulesRoot,
 	groupingRulesDebugRoot,
 	labelPickerRoot,
 	laterPickerRoot,
 	senderRuleRoot,
 	threadListRoot,
+	waitingChangesRoot,
+	onUndoWaitingChange,
 	hideSettingsModal,
 	hideLabelPicker,
 	hideLaterPicker,
@@ -133,13 +135,14 @@ export function createIslandManager({
 }: {
 	frontendApi: FrontendApi;
 	groupingRulesApi: GroupingRulesApi;
-	refuseWhileOffline(): boolean;
 	groupingRulesRoot: Element | null;
 	groupingRulesDebugRoot: Element | null;
 	labelPickerRoot: Element | null;
 	laterPickerRoot: Element | null;
 	senderRuleRoot: Element | null;
 	threadListRoot: Element | null;
+	waitingChangesRoot: Element | null;
+	onUndoWaitingChange(id: string): void;
 	hideSettingsModal(): void;
 	hideLabelPicker(): void;
 	hideLaterPicker(): void;
@@ -177,6 +180,7 @@ export function createIslandManager({
 	let laterPickerIsland: LaterPickerIsland | null = null;
 	let senderRuleIsland: SenderRuleIsland | null = null;
 	let threadListIsland: ThreadListIsland | null = null;
+	let waitingChangesIsland: WaitingChangesIsland | null = null;
 
 	function buildLabelPickerLabels(): LabelData[] {
 		return filterSelectableLabels(getLabels()).map(function(label) {
@@ -373,10 +377,29 @@ export function createIslandManager({
 			onOpenLabelPickerForBundle: onOpenLabelPickerForBundle,
 			onUngroup: onUngroup,
 			onDebugGrouping: onDebugGrouping,
-			refuseWhileOffline: refuseWhileOffline,
 		});
 		return {
 			instance: threadListIsland,
+			wasCreated: true
+		};
+	}
+
+	function ensureWaitingChangesIsland(): IslandState<WaitingChangesIsland> | null {
+		if (waitingChangesIsland) {
+			return {
+				instance: waitingChangesIsland,
+				wasCreated: false
+			};
+		}
+		if (!waitingChangesRoot || typeof frontendApi.mountWaitingChangesIsland !== 'function') {
+			return null;
+		}
+		waitingChangesIsland = frontendApi.mountWaitingChangesIsland({
+			container: waitingChangesRoot,
+			onUndo: onUndoWaitingChange,
+		});
+		return {
+			instance: waitingChangesIsland,
 			wasCreated: true
 		};
 	}
@@ -397,5 +420,6 @@ export function createIslandManager({
 		ensureLaterPickerIsland,
 		ensureSenderRuleIsland,
 		ensureThreadListIsland,
+		ensureWaitingChangesIsland,
 	};
 }

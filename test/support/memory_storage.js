@@ -36,9 +36,9 @@ export function memoryStorage() {
 				stores.get(store).set(key, structuredClone(next));
 			}
 		},
-		async clear() {
+		async clear(names) {
 			check('clear');
-			stores.forEach((records) => records.clear());
+			names.forEach((name) => stores.get(name).clear());
 		},
 	};
 	function check(operation) {

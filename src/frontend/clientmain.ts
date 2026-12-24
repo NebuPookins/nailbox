@@ -1,7 +1,7 @@
 import frontendApi from './index.js';
 import { showModal, hideModal } from './native_modal.js';
 import { createMessenger, silentUnlessFailed, type MsgHandle } from './messenger_shim.js';
-import { createAppShellController, isConnected, type AccountState } from './app_shell_controller.js';
+import { createAppShellController, isConnected, isServerAccountKnown, type AccountState } from './app_shell_controller.js';
 import { createThreadListController } from './thread_list_controller.js';
 import {
 	createThreadActionController,
@@ -14,6 +14,7 @@ import { createThreadUpdatesSocket } from './thread_updates_socket.js';
 import { type ThreadOpenPayload } from './thread_grouping.js';
 import type { GroupingRulesConfig } from '../shared/types/grouping_rules.js';
 import { createThreadListStore } from './thread_list_store.js';
+import { createActionQueue } from './action_queue.js';
 import type { ThreadListView } from '../shared/mailbox.js';
 import { createThreadDataStore } from './thread_data_store.js';
 import { shownThreadIds } from './thread_data_state.js';
@@ -21,10 +22,11 @@ import type { SeenThread } from './seen_thread.js';
 import { isUnreachable, type Result, type ThreadDataResponse } from './api.js';
 import type { LabelResponse, HideUntilValue } from './api.js';
 import { createConnection, createRefuseWhileOffline, whenBackOnline } from './connection.js';
-import { createSavedMail, type SavedMailbox } from './saved_mail.js';
+import { createSavedMail, createStoredEraseMarker, type SavedMailbox } from './saved_mail.js';
 import { createSavedSettings } from './saved_settings.js';
 import { createIndexedDbStorage } from './indexed_db_storage.js';
 import { createMailAgeLine } from './mail_age_line.js';
+import { createWaitingChanges } from './waiting_changes.js';
 import { createCoalescedRefresh, fetchMailboxUnlessStalled } from './mailbox_refresh.js';
 
 // Saves a blob through the browser's download prompt.
@@ -39,6 +41,9 @@ function saveAs(blob: Blob, fileName: string): void {
 }
 
 const ERASE_PENDING_KEY = 'nailbox-erase-saved-mail';
+/** Held by the tab that is sending waiting actions. */
+const SEND_LOCK = 'nailbox-send-actions';
+const QUEUE_CHANNEL = 'nailbox-action-queue';
 
 // String.prototype.hashCode is declared in string_extensions.d.ts
 
@@ -66,7 +71,10 @@ document.addEventListener('DOMContentLoaded', function() {
 	var groupingRulesDebugRoot = document.getElementById('grouping-rules-debug-root');
 	var senderRuleModal = document.getElementById('sender-rule-modal')!;
 	var senderRuleRoot = document.getElementById('sender-rule-root');
-	var mailAgeLineElement = document.getElementById('mail-age-line');
+	var mailAgeStatus = document.getElementById('mail-age-status')!;
+	var waitingChangesButton = document.getElementById('waiting-changes-btn')!;
+	var waitingChangesModal = document.getElementById('waiting-changes-modal')!;
+	var waitingChangesRoot = document.getElementById('waiting-changes-root');
 
 	var account: AccountState = { kind: 'unknown' };
 	var labelsCache: LabelItem[] = [];
@@ -87,35 +95,20 @@ document.addEventListener('DOMContentLoaded', function() {
 		storage: typeof indexedDB === 'undefined' ? null : createIndexedDbStorage(indexedDB),
 		setTimer,
 		persist: async function() { return await navigator.storage?.persist?.() ?? false; },
-		eraseMarker: {
-			isPending: function() {
-				try {
-					return localStorage.getItem(ERASE_PENDING_KEY) !== null;
-				} catch (error) {
-					console.error('Failed to read whether saved mail is still to be erased', error);
-					return false;
-				}
-			},
-			setPending: function(pending) {
-				try {
-					if (pending) {
-						localStorage.setItem(ERASE_PENDING_KEY, 'yes');
-					} else {
-						localStorage.removeItem(ERASE_PENDING_KEY);
-					}
-				} catch (error) {
-					console.error('Failed to record whether saved mail is still to be erased', { pending }, error);
-				}
-			},
-		},
+		eraseMarker: createStoredEraseMarker(function() { return localStorage; }, ERASE_PENDING_KEY),
 	});
 	const mailAgeLine = createMailAgeLine({
 		now,
 		setTimer,
-		show: function(text) {
-			if (mailAgeLineElement) {
-				mailAgeLineElement.textContent = text;
+		show: function({ status, waiting }) {
+			// Only on a change, as the line is read out whenever it is set.
+			if (mailAgeStatus.textContent !== (status ?? '')) {
+				mailAgeStatus.textContent = status;
 			}
+			if (waitingChangesButton.textContent !== (waiting ?? '')) {
+				waitingChangesButton.textContent = waiting;
+			}
+			waitingChangesButton.hidden = waiting === null;
 		},
 	});
 
@@ -123,10 +116,47 @@ document.addEventListener('DOMContentLoaded', function() {
 	const savedSettings = createSavedSettings({
 		savedMail,
 		isOffline: connection.isOffline,
-		isAccountConfirmed: function() { return account.kind === 'confirmed'; },
+		isAccountConfirmed: function() { return isServerAccountKnown(account); },
 	});
 
 	var threadList = createThreadListStore({ now, render: renderThreadList });
+	const queueChannel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel(QUEUE_CHANNEL);
+	const actionQueue = createActionQueue({
+		apiFor: function(address) { return frontendApi.createAppApi(connection, address); },
+		threadList,
+		storage: savedMail.queue,
+		account: function() { return appShellController.sender(); },
+		isOffline: connection.isOffline,
+		now,
+		setTimer,
+		// Without locks two tabs may send the same action, which the server allows.
+		withLock: async function(work) {
+			if (navigator.locks === undefined) {
+				await work();
+			} else {
+				await navigator.locks.request(SEND_LOCK, work);
+			}
+		},
+		notifyOtherTabs: function() { queueChannel?.postMessage('changed'); },
+	});
+	function syncActionQueue(): void {
+		actionQueue.sync().catch(function(error: unknown) {
+			console.error('Failed to take in the actions of other tabs', error);
+			messengerGetter().error("Failed to read the changes waiting to be sent.");
+		});
+	}
+	queueChannel?.addEventListener('message', syncActionQueue);
+	savedMail.onMailboxSaved(actionQueue.mailboxSaved);
+	connection.subscribe(function(state) {
+		// Another account may have been connected from another device meanwhile.
+		if (state.kind === 'offline') {
+			appShellController.doubtAccount();
+		}
+		actionQueue.connectionChanged();
+	});
+	actionQueue.subscribe(function() {
+		mailAgeLine.changesChanged({ waiting: actionQueue.waitingCount(), heldUp: actionQueue.heldUpCount() });
+	});
 	var threadData = createThreadDataStore({
 		fetchThreadData: function(threadId, options) { return appApi.getThreadData(threadId, options); },
 		mailbox: threadList.mailbox,
@@ -179,6 +209,8 @@ document.addEventListener('DOMContentLoaded', function() {
 	function discardShownMail(): void {
 		mailboxRefresh.abandon();
 		threadList.discard();
+		// What still waits to be sent shows again with the next mailbox.
+		actionQueue.reapply();
 		threadData.discard();
 		islands.clearThreadList();
 		mailAgeLine.cleared();
@@ -226,7 +258,8 @@ document.addEventListener('DOMContentLoaded', function() {
 	}
 
 	async function showRestoredMail(saved: SavedMailbox): Promise<() => void> {
-		const settings = await savedSettings.restore();
+		// The waiting actions too, so that the list first shows with them.
+		const [settings] = await Promise.all([savedSettings.restore(), actionQueue.load()]);
 		return function() { showSaved(saved, settings); };
 	}
 
@@ -239,6 +272,7 @@ document.addEventListener('DOMContentLoaded', function() {
 			rules: saved.mailbox.groupingRules.rules.map(function(rule) { return { ...rule, conditions: [...rule.conditions] }; }),
 		};
 		authShellIsland.setConnectedLoading({ emailAddress: saved.emailAddress });
+		actionQueue.mailboxSaved(saved.savedAt);
 		const view = threadList.snapshotRestored(saved.mailbox, saved.savedAt);
 		authShellIsland.setThreadListState(view.groups.length === 0);
 		mailAgeLine.restored(saved.savedAt);
@@ -345,9 +379,10 @@ document.addEventListener('DOMContentLoaded', function() {
 			return;
 		}
 		const view = threadList.snapshotReceived(result.value, request);
+		actionQueue.mailboxReceived(request.sentAt);
 		mailAgeLine.received(request.sentAt);
 		// Unconfirmed, the address may be another account's.
-		if (askedAs.kind === 'confirmed' && askedAs.emailAddress) {
+		if ((askedAs.kind === 'confirmed' || askedAs.kind === 'expired') && askedAs.emailAddress) {
 			savedMail.saveMailbox({ emailAddress: askedAs.emailAddress, savedAt: request.sentAt, mailbox: result.value });
 		}
 		authShellIsland.setThreadListState(view.groups.length === 0);
@@ -391,9 +426,6 @@ document.addEventListener('DOMContentLoaded', function() {
 
 	/** seen is what the user saw of the thread where they asked for the picker. */
 	function showLaterPicker(threadId: string, subject: string, seen: SeenThread | null): boolean {
-		if (refuseWhileOffline()) {
-			return false;
-		}
 		var islandState = islands.ensureLaterPickerIsland();
 		if (!threadId) {
 			messengerGetter().error('Missing thread id.');
@@ -415,9 +447,6 @@ document.addEventListener('DOMContentLoaded', function() {
 	}
 
 	function showLabelPickerForBundle(bundleId: string): boolean {
-		if (refuseWhileOffline()) {
-			return false;
-		}
 		var islandState = islands.ensureLabelPickerIsland();
 		if (!bundleId) {
 			messengerGetter().error('Missing bundle id.');
@@ -450,9 +479,6 @@ document.addEventListener('DOMContentLoaded', function() {
 	}
 
 	function showLaterPickerForBundle(bundleId: string): boolean {
-		if (refuseWhileOffline()) {
-			return false;
-		}
 		var islandState = islands.ensureLaterPickerIsland();
 		if (!bundleId) {
 			messengerGetter().error('Missing bundle id.');
@@ -503,24 +529,24 @@ document.addEventListener('DOMContentLoaded', function() {
 		},
 	});
 	var threadActionController = createThreadActionController({
-		appApi: appApi,
+		queue: actionQueue,
 		messengerGetter: messengerGetter,
 		threadList: threadList,
 		refreshThreadList: refreshThreadList,
 		forgetThreadData: threadData.forget,
-		isOffline: connection.isOffline,
-		refuseWhileOffline: refuseWhileOffline,
+		now,
 	});
 	var islands = createIslandManager({
 		frontendApi: frontendApi,
 		groupingRulesApi: groupingRulesApi,
-		refuseWhileOffline: refuseWhileOffline,
 		groupingRulesRoot: groupingRulesRoot,
 		groupingRulesDebugRoot: groupingRulesDebugRoot,
 		labelPickerRoot: labelPickerRoot,
 		laterPickerRoot: laterPickerRoot,
 		senderRuleRoot: senderRuleRoot,
 		threadListRoot: threadListRoot,
+		waitingChangesRoot: waitingChangesRoot,
+		onUndoWaitingChange: function(id: string) { waitingChanges.undo(id); },
 		hideSettingsModal: function() { hideModal(settingsModal); },
 		hideLabelPicker: function() { hideModal(labelPicker); },
 		hideLaterPicker: function() { hideModal(laterPicker); },
@@ -563,6 +589,13 @@ document.addEventListener('DOMContentLoaded', function() {
 		onAddSenderRule: openSenderRulePicker,
 		onUngroup: threadActionController.ungroupBundle,
 	});
+	const waitingChanges = createWaitingChanges({
+		queue: actionQueue,
+		undo: threadActionController.undoWaiting,
+		now,
+		setTimer,
+		show: function(rows) { islands.ensureWaitingChangesIsland()?.instance.show(rows); },
+	});
 	var authShellIsland = frontendApi.mountAuthShellIsland({
 		statusContainer: authShellStatusRoot,
 		authControlsContainer: authShellControlsRoot,
@@ -603,7 +636,11 @@ document.addEventListener('DOMContentLoaded', function() {
 		renderSetupNeededState,
 		setAuthStatus: function(nextAccount) {
 			account = nextAccount;
+			authShellIsland.setSignInExpired(account.kind === 'expired');
+			actionQueue.accountChanged();
 		},
+		queue: actionQueue,
+		confirm: function(question) { return window.confirm(question); },
 		syncThreadsFromGoogle,
 		threadUpdatesConnection,
 		updateUiWithThreadsFromServer: refreshThreadsFromServerCoalesced,
@@ -614,6 +651,17 @@ document.addEventListener('DOMContentLoaded', function() {
 		hasShownMail: function() { return threadList.mailbox() !== null; },
 		discardShownMail,
 		isOffline: connection.isOffline,
+	});
+	actionQueue.onEvent(function(event) {
+		if (event.kind === 'account-check-needed') {
+			appShellController.doubtAccount();
+		}
+		if (event.kind === 'sign-in-needed' || event.kind === 'account-check-needed') {
+			appShellController.checkAccount().catch(function(error: unknown) {
+				console.error('Failed to check the account after a request was refused', { why: event.kind }, error);
+				messengerGetter().error('Checking which Gmail account is connected failed.');
+			});
+		}
 	});
 	var threadViewerIsland = frontendApi.mountThreadViewerIsland({
 		container: threadViewerRoot,
@@ -765,6 +813,9 @@ document.addEventListener('DOMContentLoaded', function() {
 		settingsModal,
 		groupingRulesDebugModal,
 		senderRuleModal,
+		waitingChangesButton,
+		waitingChangesModal,
+		waitingChanges,
 		threadViewerController,
 		islands,
 		getThreadViewerThreadId,
@@ -816,6 +867,8 @@ document.addEventListener('DOMContentLoaded', function() {
 			probe();
 			onTimePassed();
 			threadData.resume();
+			// In case another tab's news didn't arrive while frozen.
+			syncActionQueue();
 		} else {
 			// The page may not get another chance.
 			savedMail.flush();
@@ -847,10 +900,13 @@ document.addEventListener('DOMContentLoaded', function() {
 		now,
 		setTimer,
 		run: function() {
+			// Before the mailbox is refetched, so that it may already show them.
+			actionQueue.resume();
 			reportLaunch(appShellController.reconnected());
 			threadData.resume();
 		},
 	});
 
+	void actionQueue.load();
 	reportLaunch(appShellController.initialize());
 });

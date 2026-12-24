@@ -45,6 +45,8 @@ function createFollowUps(initial = emptyFollowUpState(0)) {
 const SENT = { id: 's1', threadId: 'abc123', labelIds: ['SENT'], internalDate: '100', payload: { headers: [{ name: 'From', value: 'me@example.com' }, { name: 'To', value: 'alice@example.com' }] } };
 const AUTOREPLY = { id: 'r1', threadId: 'abc123', labelIds: ['INBOX'], internalDate: '200', payload: { headers: [{ name: 'From', value: 'alice@example.com' }, { name: 'To', value: 'me@example.com' }] } };
 
+const SEEN_BODY = { seenMessageIds: ['s1', 'r1'] };
+
 function registerWith(messages, followUps, notifications = []) {
 	const app = createFakeApp();
 	const models = messages.map((data) => new Message(data));
@@ -63,7 +65,7 @@ test('"No reply needed" stops tracking my latest message, and Undo resumes it', 
 	const app = registerWith([SENT], followUps, notifications);
 
 	const res = createFakeResponse();
-	await handlerFor(app, 'no-reply-needed')({ params: ['abc123'] }, res);
+	await handlerFor(app, 'no-reply-needed')({ params: ['abc123'], body: SEEN_BODY }, res);
 	assert.equal(res.statusCode, 200);
 	assert.deepEqual(followUps.read().noReplyNeeded, { abc123: 's1' });
 
@@ -78,7 +80,7 @@ test('"No reply needed" is refused on a thread that is not awaiting a reply', as
 	const app = registerWith([SENT, AUTOREPLY], createFollowUps());
 	const res = createFakeResponse();
 
-	await handlerFor(app, 'no-reply-needed')({ params: ['abc123'] }, res);
+	await handlerFor(app, 'no-reply-needed')({ params: ['abc123'], body: SEEN_BODY }, res);
 
 	assert.equal(res.statusCode, 409);
 });
@@ -88,14 +90,15 @@ test('"Not a real reply" ignores the replies to my latest message and returns th
 	const app = registerWith([SENT, AUTOREPLY], followUps);
 
 	const res = createFakeResponse();
-	await handlerFor(app, 'not-a-real-reply')({ params: ['abc123'] }, res);
+	await handlerFor(app, 'not-a-real-reply')({ params: ['abc123'], body: { messageIds: ['r1'] } }, res);
 	assert.equal(res.statusCode, 200);
 	assert.deepEqual(res.body, { messageIds: ['r1'] });
 	assert.deepEqual(followUps.read().notRealReplies, { abc123: ['r1'] });
 
 	const again = createFakeResponse();
-	await handlerFor(app, 'not-a-real-reply')({ params: ['abc123'] }, again);
-	assert.equal(again.statusCode, 409);
+	await handlerFor(app, 'not-a-real-reply')({ params: ['abc123'], body: { messageIds: ['r1'] } }, again);
+	assert.equal(again.statusCode, 200);
+	assert.deepEqual(again.body, { messageIds: ['r1'] });
 
 	const undoRes = createFakeResponse();
 	await handlerFor(app, 'not-a-real-reply\\/undo')({ params: ['abc123'], body: { messageIds: ['r1'] } }, undoRes);

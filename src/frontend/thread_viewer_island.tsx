@@ -641,6 +641,11 @@ interface ThreadModalOpts {
 	hideModal: () => void;
 }
 
+interface NotARealReplyOpts extends SeenThreadModalOpts {
+	/** The replies the viewer showed, which are to stop counting. */
+	replyMessageIds: readonly string[];
+}
+
 /** For an action that takes the open thread out of sight. */
 interface SeenThreadModalOpts extends ThreadModalOpts {
 	/** What the viewer shows of the thread; null until it shows a message. */
@@ -683,7 +688,7 @@ interface MountThreadViewerIslandDeps {
 	onDeleteThread: (opts: SeenThreadModalOpts) => Promise<void>;
 	onArchiveThread: (opts: SeenThreadModalOpts) => Promise<void>;
 	onMarkThreadAsSpam: (opts: SeenThreadModalOpts) => Promise<void>;
-	onNotARealReply: (opts: ThreadModalOpts) => Promise<void>;
+	onNotARealReply: (opts: NotARealReplyOpts) => Promise<void>;
 	onOpenLaterPicker: (opts: LaterPickerOpts) => void;
 	onOpenLabelPicker: (opts: LabelPickerOpts) => void;
 	onViewOnGmail: (opts: ViewOnGmailOpts) => void;
@@ -883,6 +888,9 @@ export function mountThreadViewerIsland({
 				onNotARealReply={function() {
 					onNotARealReply({
 						threadId: state.threadId,
+						// Offered only once all of these have been on screen.
+						replyMessageIds: state.replyMessageIds,
+						seen: seen(),
 						hideModal: hideModal,
 					}).catch(reportError);
 				}}

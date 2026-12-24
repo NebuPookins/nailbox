@@ -188,7 +188,7 @@ async function buildMimeMessage(mail: MimeNode, logger: Logger): Promise<Buffer>
 	try {
 		return await mail.build();
 	} catch (error) {
-		logger.error(util.format('Failed to compose mail %j', error));
+		logger.error(util.format('Failed to compose mail: %s', util.inspect(error)));
 		throw {
 			status: 500,
 			message: '',

@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+	INITIAL_STRIP,
 	MAX_ENTRIES,
+	MISSED_ERROR_MS,
+	stripAfter,
 	addAnnouncement,
 	currentAnnouncement,
 	emptyLog,
@@ -68,4 +71,27 @@ test('updating a trimmed id changes nothing', () => {
 test('olderAnnouncements excludes the current entry', () => {
 	const a = addAnnouncement(emptyLog(), info('a'));
 	assert.deepEqual(olderAnnouncements(a.state), []);
+});
+
+const entry = (id, type) => ({ id, type, message: String(id), action: null });
+const shown = (before, after, now, strip = INITIAL_STRIP, isHistoryOpen = false) => stripAfter(strip, { before, after, now, isHistoryOpen });
+
+test('an error replaced within a few seconds counts as missed until the history is opened', () => {
+	const error = entry(1, 'error');
+	const next = entry(2, 'success');
+	const showing = shown(null, error, 1000);
+
+	const missed = shown(error, next, 1000 + MISSED_ERROR_MS - 1, showing);
+	assert.equal(missed.hasMissedError, true);
+	assert.equal(shown(next, entry(3, 'info'), 60_000, missed).hasMissedError, true);
+	assert.equal(shown(next, next, 60_000, missed, true).hasMissedError, false);
+});
+
+test('an error that stayed long enough, was updated itself or had the history open is not missed', () => {
+	const error = entry(1, 'error');
+	const showing = shown(null, error, 1000);
+
+	assert.equal(shown(error, entry(2, 'info'), 1000 + MISSED_ERROR_MS, showing).hasMissedError, false);
+	assert.equal(shown(error, entry(1, 'success'), 1001, showing).hasMissedError, false);
+	assert.equal(shown(error, entry(2, 'info'), 1001, showing, true).hasMissedError, false);
 });

@@ -21,5 +21,9 @@ Never use `main.mts` for this: it reads and writes the real mail in `data/`, who
 - Slow, failing, stalled (never answered) and trickling responses. Chrome holds back a second GET for the same URL while the first is running, unless it is sent with `no-store`; unit tests with a fake fetch can't show this.
 - Being offline, in two ways: kill the server (requests fail at once) and freeze it with `SIGSTOP` (requests hang, like Tailscale being off). They take different paths: only the frozen one waits for the 2-second page limit and the 8-second status check.
 - Storage that hangs: replace `IDBFactory.prototype.open` with a function that never answers, before the page loads. Check what is really on the device by counting the records in IndexedDB, not by what the page says.
+- An answer that is lost: carry out the request, then drop the connection. Also close the page while it is sending. For both, the fake server must keep its state across restarts.
+- Another Gmail account connected while the page is offline, and an expired sign-in.
+- Two tabs. One in the background takes about 5 seconds to catch up with 300 quick changes, so wait for it before comparing the lists.
+- The clock set back, by replacing `Date.now` in the page.
 - A reply arriving while its thread is open, with a draft in progress and the thread scrolled part-way.
 - A phone-sized window (`--window-size=500,850`). This doesn't show how Safari on the iPhone behaves, e.g. scroll anchoring or the on-screen keyboard, so say that it is untested.

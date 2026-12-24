@@ -73,26 +73,30 @@ export default function registerAuthRoutes(app: Application, dependencies: any):
 		res.status(status).send(renderSetupPage(getSetupViewModel(config, req, {kind: 'error', text})));
 	}
 
-	app.get('/auth/google/start', function(req: Request, res: Response) {
-		if (!isGoogleOAuthConfigured(config)) {
-			res.redirect('/setup');
-			return;
-		}
-		const state = crypto.randomBytes(24).toString('hex');
+	/** The state says whether consent was forced, so that the callback forces it only once. */
+	function redirectToGoogle(req: Request, res: Response, prompt: 'consent' | undefined): void {
+		const state = `${prompt ?? 'plain'}.${crypto.randomBytes(24).toString('hex')}`;
 		setCookie(res, 'google_oauth_state', state, {
 			path: '/auth/google/callback',
 			maxAgeSeconds: 10 * 60,
 			secure: req.secure,
 		});
-		const authStatus = getGoogleAuthStatus(config);
-		const prompt = authStatus.connected ? undefined : 'consent';
 		res.redirect(getAuthorizationUrl(config, state, prompt));
+	}
+
+	app.get('/auth/google/start', function(req: Request, res: Response) {
+		if (!isGoogleOAuthConfigured(config)) {
+			res.redirect('/setup');
+			return;
+		}
+		redirectToGoogle(req, res, getGoogleAuthStatus(config).connected ? undefined : 'consent');
 	});
 
 	app.get('/auth/google/callback', async function(req: Request, res: Response) {
 		const cookies = parseCookies(req);
 		clearCookie(res, 'google_oauth_state', {path: '/auth/google/callback', secure: req.secure});
-		if (!req.query.state || req.query.state !== cookies.google_oauth_state) {
+		const state = req.query.state;
+		if (typeof state !== 'string' || !state || state !== cookies.google_oauth_state) {
 			sendSetupError(req, res, 400, 'Google OAuth state validation failed. Please try connecting again.');
 			return;
 		}
@@ -107,26 +111,43 @@ export default function registerAuthRoutes(app: Application, dependencies: any):
 				return;
 			}
 			const tokenResponse = await exchangeCodeForTokens(config, code);
-			const googleOAuth = getGoogleOAuthConfig(config);
-			googleOAuth.accessToken = tokenResponse.access_token;
-			googleOAuth.accessTokenExpiresAt = new Date(Date.now() + ((tokenResponse.expires_in || 3600) * 1000)).toISOString();
-			if (typeof tokenResponse.refresh_token === 'string' && tokenResponse.refresh_token.length > 0) {
-				googleOAuth.refreshToken = tokenResponse.refresh_token;
+			const accessToken = tokenResponse.access_token;
+			const accessTokenExpiresAt = new Date(Date.now() + ((tokenResponse.expires_in || 3600) * 1000)).toISOString();
+			// With the new token alone: the stored sign-in is untouched until it is known whose this is.
+			const profile = await gmailApiRequest({...config, googleOAuth: {accessToken, accessTokenExpiresAt}}, {path: '/profile'});
+			const {emailAddress} = profile.data as {emailAddress?: string};
+			if (!emailAddress) {
+				throw new Error('The Gmail profile has no email address.');
 			}
-			if (typeof tokenResponse.scope === 'string' && tokenResponse.scope.length > 0) {
-				googleOAuth.scope = tokenResponse.scope;
-			} else {
-				googleOAuth.scope = GOOGLE_SCOPE;
+			const previous = getGoogleOAuthConfig(config);
+			// Another account's refresh token must never be kept under this address.
+			const refreshToken = tokenResponse.refresh_token
+				|| (previous.connectedEmailAddress === emailAddress ? previous.refreshToken : undefined);
+			if (!refreshToken) {
+				if (state.startsWith('consent.')) {
+					logger.error('Google returned no refresh token although consent was asked for.');
+					sendSetupError(req, res, 500, "Google didn't return a refresh token. Remove Nailbox's access in your Google account, then connect again.");
+					return;
+				}
+				logger.info('Google returned no refresh token for an account with none stored, so asking for consent.');
+				redirectToGoogle(req, res, 'consent');
+				return;
 			}
-			if (typeof googleOAuth.refreshToken !== 'string' || googleOAuth.refreshToken.length === 0) {
-				throw new Error('Google did not return a refresh token. Reconnect after removing prior grants or ensure consent is forced.');
+			// Replaced whole, so that a token refresh under way writes to the old sign-in, not this one.
+			config.googleOAuth = {
+				...previous,
+				accessToken,
+				accessTokenExpiresAt,
+				refreshToken,
+				scope: tokenResponse.scope || GOOGLE_SCOPE,
+				connectedEmailAddress: emailAddress,
+			};
+			try {
+				await saveConfig();
+			} catch (error) {
+				config.googleOAuth = previous;
+				throw error;
 			}
-			const profile = await gmailApiRequest(config, {
-				path: '/profile',
-			});
-			const profileData = profile.data as {emailAddress?: string};
-			googleOAuth.connectedEmailAddress = profileData.emailAddress;
-			await saveConfig();
 			res.redirect('/?googleAuth=success');
 		} catch (error) {
 			logger.error(util.format('Failed during Google OAuth callback: %s', util.inspect(error)));

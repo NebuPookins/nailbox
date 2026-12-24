@@ -19,6 +19,7 @@ interface Islands {
 	ensureGroupingRulesIsland(): { instance: { refresh(): void }; wasCreated: boolean } | null;
 	ensureGroupingRulesDebugIsland(): { instance: { clear(): void } } | null;
 	ensureSenderRuleIsland(): { instance: { clear(): void } } | null;
+	ensureWaitingChangesIsland(): { instance: { clear(): void } } | null;
 }
 
 export function wireModals({
@@ -29,6 +30,9 @@ export function wireModals({
 	settingsModal,
 	groupingRulesDebugModal,
 	senderRuleModal,
+	waitingChangesButton,
+	waitingChangesModal,
+	waitingChanges,
 	threadViewerController,
 	islands,
 	getThreadViewerThreadId,
@@ -45,6 +49,9 @@ export function wireModals({
 	settingsModal: HTMLElement;
 	groupingRulesDebugModal: HTMLElement;
 	senderRuleModal: HTMLElement;
+	waitingChangesButton: HTMLElement;
+	waitingChangesModal: HTMLElement;
+	waitingChanges: { open(): void; close(): void };
 	threadViewerController: ThreadViewerController;
 	islands: Islands;
 	getThreadViewerThreadId(): string | null;
@@ -121,5 +128,27 @@ export function wireModals({
 		if (islandState && typeof islandState.instance.clear === 'function') {
 			islandState.instance.clear();
 		}
+	});
+
+	waitingChangesButton.addEventListener('click', function() {
+		if (!islands.ensureWaitingChangesIsland()) {
+			messengerGetter().error('Failed to load the list of waiting changes');
+			return;
+		}
+		waitingChanges.open();
+		showModal(waitingChangesModal);
+	});
+
+	waitingChangesModal.querySelectorAll('[data-dismiss="modal"]').forEach(function(btn) {
+		btn.addEventListener('click', function() {
+			hideModal(waitingChangesModal);
+		});
+	});
+
+	waitingChangesModal.addEventListener('hidden.bs.modal', function() {
+		waitingChanges.close();
+		islands.ensureWaitingChangesIsland()?.instance.clear();
+		// Does nothing if the button is hidden, as nothing waits.
+		waitingChangesButton.focus();
 	});
 }

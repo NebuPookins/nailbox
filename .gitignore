@@ -3,6 +3,7 @@
 
 # Ignore data files created by Nailbox
 /data/
+/data-backup-*/
 
 # Ignore files managed by npm
 /node_modules/

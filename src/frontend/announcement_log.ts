@@ -79,3 +79,32 @@ export function currentAnnouncement(state: AnnouncementLogState): Announcement |
 export function olderAnnouncements(state: AnnouncementLogState): readonly Announcement[] {
 	return state.entries.slice(1);
 }
+
+/** An error replaced in the strip sooner than this was likely not read. */
+export const MISSED_ERROR_MS = 5_000;
+
+/** What the strip, which shows only the current entry, has let the user see. */
+export interface Strip {
+	/** When the current entry was last new or updated. */
+	readonly since: number;
+	readonly hasMissedError: boolean;
+}
+
+export const INITIAL_STRIP: Strip = { since: 0, hasMissedError: false };
+
+/** The strip after the log changed. With the history open, every entry is in view. */
+export function stripAfter(strip: Strip, { before, after, now, isHistoryOpen }: {
+	before: Announcement | null;
+	after: Announcement | null;
+	now: number;
+	isHistoryOpen: boolean;
+}): Strip {
+	if (isHistoryOpen) {
+		return { since: now, hasMissedError: false };
+	}
+	if (before === after) {
+		return strip;
+	}
+	const isMissed = before?.type === 'error' && before.id !== after?.id && now - strip.since < MISSED_ERROR_MS;
+	return { since: now, hasMissedError: strip.hasMissedError || isMissed };
+}

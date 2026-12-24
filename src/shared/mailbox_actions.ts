@@ -54,12 +54,11 @@ export function bundleThreadIds(mailbox: Mailbox, bundleId: string): readonly st
 }
 
 /**
- * The bundle members that Archive all and Label all act on. As on the server,
- * a member the mailbox doesn't hold counts as being in the inbox.
+ * The held threads that are out of the inbox, which Archive all and Label all
+ * leave alone. As on the server, one the mailbox doesn't hold counts as in it.
  */
-export function inboxBundleThreadIds(mailbox: Mailbox, bundleId: string): readonly string[] {
-	const outside = new Set(mailbox.threads.filter((thread) => !isInInbox(thread)).map((thread) => thread.threadId));
-	return bundleThreadIds(mailbox, bundleId).filter((threadId) => !outside.has(threadId));
+export function threadIdsOutsideInbox(mailbox: Mailbox): ReadonlySet<string> {
+	return new Set(mailbox.threads.filter((thread) => !isInInbox(thread)).map((thread) => thread.threadId));
 }
 
 function withLabels(labelIds: readonly string[], {added = [], removed = []}: {added?: readonly string[]; removed?: readonly string[]}): string[] {
@@ -98,16 +97,25 @@ export function labelChangeFor(to: InboxExit): {added?: readonly string[]; remov
 	}
 }
 
+function starred(thread: MailboxThread, isStarred: boolean): MailboxThread {
+	return {...thread, labelIds: withLabels(thread.labelIds, isStarred ? {added: ['STARRED']} : {removed: ['STARRED']})};
+}
+
+function hasLeftInbox(thread: MailboxThread, to: InboxExit): MailboxThread {
+	return {...thread, labelIds: withLabels(thread.labelIds, labelChangeFor(to)), followUp: to.kind === 'trash' ? {kind: 'untracked'} : thread.followUp};
+}
+
+/** The server only applies the action to the messages it names, so a message the user didn't have leaves its verdict standing. */
+function followingUp(thread: MailboxThread, captured: CapturedThread, followUp: FollowUp): MailboxThread {
+	return thread.messageIds.every((messageId) => captured.thread.messageIds.includes(messageId)) ? {...thread, followUp} : thread;
+}
+
 /**
  * The thread stays in the mailbox: one awaiting a reply is still listed once
  * the reminder raises it. Trashing it ends that (see followUpFactsOf).
  */
 function leaveInbox(mailbox: Mailbox, threadIds: readonly string[], to: InboxExit): Mailbox {
-	const changed = changeThreads(mailbox, threadIds, (thread) => ({
-		...thread,
-		labelIds: withLabels(thread.labelIds, labelChangeFor(to)),
-		followUp: to.kind === 'trash' ? {kind: 'untracked'} : thread.followUp,
-	}));
+	const changed = changeThreads(mailbox, threadIds, (thread) => hasLeftInbox(thread, to));
 	return {...changed, bundles: unbundle(mailbox.bundles, threadIds)};
 }
 
@@ -127,9 +135,10 @@ function restore(mailbox: Mailbox, captured: CapturedThread, removedLabelIds: re
 	};
 }
 
-function setFollowUp(mailbox: Mailbox, {thread, hideUntil}: CapturedThread, followUp: FollowUp): Mailbox {
+function setFollowUp(mailbox: Mailbox, captured: CapturedThread, followUp: FollowUp): Mailbox {
+	const {thread, hideUntil} = captured;
 	if (mailbox.threads.some(({threadId}) => threadId === thread.threadId)) {
-		return changeThreads(mailbox, [thread.threadId], (present) => ({...present, followUp}));
+		return changeThreads(mailbox, [thread.threadId], (one) => followingUp(one, captured, followUp));
 	}
 	// The server drops a thread outside the inbox once nothing is awaited, and
 	// fetches it again on Undo. One that was in the inbox left it since, so stays gone.
@@ -152,10 +161,7 @@ export function applyAction(mailbox: Mailbox, action: MailboxAction): Mailbox {
 		case 'hide':
 			return {...mailbox, hideUntils: {...mailbox.hideUntils, ...action.hideUntils}};
 		case 'set-starred':
-			return changeThreads(mailbox, [action.threadId], (thread) => ({
-				...thread,
-				labelIds: withLabels(thread.labelIds, action.starred ? {added: ['STARRED']} : {removed: ['STARRED']}),
-			}));
+			return changeThreads(mailbox, [action.threadId], (thread) => starred(thread, action.starred));
 		case 'set-follow-up':
 			return setFollowUp(mailbox, action.captured, action.followUp);
 		case 'create-bundle':
@@ -175,4 +181,86 @@ export function applyAction(mailbox: Mailbox, action: MailboxAction): Mailbox {
 		case 'delete-bundle':
 			return {...mailbox, bundles: mailbox.bundles.filter((bundle) => bundle.bundleId !== action.bundleId)};
 	}
+}
+
+/** An action that changes held threads one by one, so that many can be applied in one pass over them. */
+type ThreadwiseAction = Extract<MailboxAction, {type: 'leave-inbox' | 'set-starred' | 'set-follow-up' | 'hide'}>;
+
+function isThreadwise(action: MailboxAction, isHeld: (threadId: string) => boolean): action is ThreadwiseAction {
+	switch (action.type) {
+		case 'leave-inbox':
+		case 'set-starred':
+		case 'hide':
+			return true;
+		case 'set-follow-up':
+			// One whose thread is gone adds it back, which changes what is held.
+			return isHeld(action.captured.thread.threadId);
+		default:
+			return false;
+	}
+}
+
+function applyThreadwise(mailbox: Mailbox, actions: readonly ThreadwiseAction[]): Mailbox {
+	const changes = new Map<string, ((thread: MailboxThread) => MailboxThread)[]>();
+	const leaving: string[] = [];
+	const hideUntils: Record<string, SetHideUntil> = {};
+	const changeLater = (threadId: string, change: (thread: MailboxThread) => MailboxThread) => {
+		const known = changes.get(threadId);
+		if (known === undefined) {
+			changes.set(threadId, [change]);
+		} else {
+			known.push(change);
+		}
+	};
+	for (const action of actions) {
+		switch (action.type) {
+			case 'leave-inbox':
+				action.threadIds.forEach((threadId) => {
+					leaving.push(threadId);
+					changeLater(threadId, (thread) => hasLeftInbox(thread, action.to));
+				});
+				break;
+			case 'set-starred':
+				changeLater(action.threadId, (thread) => starred(thread, action.starred));
+				break;
+			case 'set-follow-up':
+				changeLater(action.captured.thread.threadId, (thread) => followingUp(thread, action.captured, action.followUp));
+				break;
+			case 'hide':
+				Object.assign(hideUntils, action.hideUntils);
+				break;
+		}
+	}
+	return {
+		...mailbox,
+		threads: mailbox.threads.map((thread) => changes.get(thread.threadId)?.reduce((one, change) => change(one), thread) ?? thread),
+		hideUntils: {...mailbox.hideUntils, ...hideUntils},
+		bundles: unbundle(mailbox.bundles, leaving),
+	};
+}
+
+/** The same as applying them one after another, but fast with hundreds of them. */
+export function applyActions(mailbox: Mailbox, actions: readonly MailboxAction[]): Mailbox {
+	let result = mailbox;
+	let held: ReadonlySet<string> | null = null;
+	let run: ThreadwiseAction[] = [];
+	const isHeld = (threadId: string) => (held ??= new Set(result.threads.map((thread) => thread.threadId))).has(threadId);
+	const applyRun = () => {
+		if (run.length > 0) {
+			result = applyThreadwise(result, run);
+			run = [];
+		}
+	};
+	for (const action of actions) {
+		if (isThreadwise(action, isHeld)) {
+			run.push(action);
+		} else {
+			applyRun();
+			result = applyAction(result, action);
+			// Restoring and following up can add threads back.
+			held = null;
+		}
+	}
+	applyRun();
+	return result;
 }
