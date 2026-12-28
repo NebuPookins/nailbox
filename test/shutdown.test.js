@@ -7,6 +7,7 @@ import { createKeyedSerializer } from '../helpers/keyed_serializer.js';
 function shutdownFixture(overrides = {}) {
 	const events = [];
 	const exits = [];
+	const firstExit = Promise.withResolvers();
 	const dependencies = {
 		logger: {
 			info: (message) => events.push(['info', message]),
@@ -17,15 +18,14 @@ function shutdownFixture(overrides = {}) {
 		closeWebSockets: () => events.push(['close-websockets']),
 		closeServer: async () => events.push(['close-server']),
 		waitForPendingWrites: async () => events.push(['wait-writes']),
-		exit: (code = 0) => { exits.push(code); },
+		exit: (code = 0) => {
+			exits.push(code);
+			firstExit.resolve();
+		},
 		timeoutMs: 50,
 		...overrides,
 	};
-	return {events, exits, shutdown: createShutdownHandler(dependencies)};
-}
-
-async function waitForExit(exits) {
-	while (exits.length === 0) await new Promise((resolve) => setImmediate(resolve));
+	return {events, exits, exited: firstExit.promise, shutdown: createShutdownHandler(dependencies)};
 }
 
 test('shutdown waits for a pending write before exiting', async () => {
@@ -36,7 +36,7 @@ test('shutdown waits for a pending write before exiting', async () => {
 	await new Promise((resolve) => setImmediate(resolve));
 	assert.deepEqual(fixture.exits, []);
 	write.resolve();
-	await waitForExit(fixture.exits);
+	await fixture.exited;
 	assert.deepEqual(fixture.exits, [0]);
 });
 
@@ -52,7 +52,7 @@ test('shutdown includes a write queued while the drain is already waiting', asyn
 	fixture.shutdown('SIGTERM');
 	await new Promise((resolve) => setImmediate(resolve));
 	queuedWrite.resolve();
-	await waitForExit(fixture.exits);
+	await fixture.exited;
 	assert.equal(drainCalls, 1);
 	assert.deepEqual(fixture.exits, [0]);
 });
@@ -76,7 +76,7 @@ test('shutdown logs a failed write and still exits', async () => {
 	const fixture = shutdownFixture({waitForPendingWrites: async () => { throw new Error('disk full'); }});
 
 	fixture.shutdown('SIGTERM');
-	await waitForExit(fixture.exits);
+	await fixture.exited;
 	assert.deepEqual(fixture.exits, [0]);
 	assert.equal(fixture.events.some(([level, message]) => level === 'error' && message.includes('disk full')), true);
 });
@@ -85,7 +85,7 @@ test('shutdown logs abandoned work when its grace period expires', async () => {
 	const fixture = shutdownFixture({timeoutMs: 1, waitForPendingWrites: () => new Promise(() => {})});
 
 	fixture.shutdown('SIGTERM');
-	await waitForExit(fixture.exits);
+	await fixture.exited;
 	assert.deepEqual(fixture.exits, [0]);
 	assert.equal(fixture.events.some(([level, message]) => level === 'warn' && message.includes('timed out')), true);
 });

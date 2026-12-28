@@ -62,26 +62,27 @@ test('readHistoryId does not let a slow disk read overwrite a newer save', async
 		// historyId not at the start of the file, so the read takes the full
 		// parse path, which the fake fileio below holds open.
 		await writeFile(path.join(threadsDirectory, threadId), JSON.stringify({ messages: [], id: threadId, historyId: '100' }));
-		let finishRead;
+		const cachedCopy = { id: threadId, historyId: '100', messages: [] };
+		const readStarted = Promise.withResolvers();
+		const readReleased = Promise.withResolvers();
+		// Holds only the first read; the save's own read of the cached copy goes straight through.
+		const reads = [readReleased.promise];
 		const threadRepository = createThreadRepository({
 			threadsDirectory,
 			fileioImpl: {
-				// Holds only the first read; the save's own read of the cached copy goes straight through.
-				readJsonFromOptionalFile: () => finishRead
-					? Promise.resolve({ id: threadId, historyId: '100', messages: [] })
-					: new Promise((resolve) => {
-						finishRead = () => resolve({ id: threadId, historyId: '100', messages: [] });
-					}),
+				readJsonFromOptionalFile: async () => {
+					readStarted.resolve();
+					await reads.shift();
+					return cachedCopy;
+				},
 				saveJsonToFile: async () => {},
 			},
 		});
 
 		const staleRead = threadRepository.readHistoryId(threadId);
-		while (!finishRead) {
-			await new Promise((resolve) => setImmediate(resolve));
-		}
+		await readStarted.promise;
 		await threadRepository.saveThreadJson(threadId, { id: threadId, historyId: '200', messages: [] });
-		finishRead();
+		readReleased.resolve();
 		await staleRead;
 
 		assert.equal(await threadRepository.readHistoryId(threadId), '200');
