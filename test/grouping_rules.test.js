@@ -362,7 +362,7 @@ test('groupThreads limits only the unstarred items of each group', () => {
 	]);
 });
 
-test('groupThreads keeps a starred item that sorts below the limit', () => {
+test('groupThreads puts starred items at the top of their group, even one that sorts below the limit', () => {
 	const groups = groupThreads(
 		[
 			thread({threadId: 'new', lastUpdated: 3}),
@@ -375,7 +375,27 @@ test('groupThreads keeps a starred item that sorts below the limit', () => {
 		1,
 	);
 
-	assert.deepEqual(itemIdsOf(groups.find((group) => group.label === 'Others')), ['new', 'old-starred']);
+	assert.deepEqual(itemIdsOf(groups.find((group) => group.label === 'Others')), ['old-starred', 'new']);
+});
+
+test('groupThreads does not move a group down because of a starred item at its top that sorts lower', () => {
+	const ruleFor = (name) => ({name, priority: 10, sortType: 'mostRecent', conditions: [{type: 'subject', value: name}]});
+	const groups = groupThreads(
+		[
+			thread({threadId: 'newest', subject: 'A', lastUpdated: 3}),
+			thread({threadId: 'middle', subject: 'B', lastUpdated: 2}),
+			thread({threadId: 'old-starred', subject: 'A', lastUpdated: 1, starred: true}),
+		],
+		[],
+		{rules: [ruleFor('B'), ruleFor('A')]},
+		(a, b) => b.lastUpdated - a.lastUpdated,
+	);
+
+	assert.deepEqual(groups.map((group) => [group.label, itemIdsOf(group)]), [
+		['Starred', ['old-starred']],
+		['A', ['old-starred', 'newest']],
+		['B', ['middle']],
+	]);
 });
 
 test('groupThreads ranks a bundle with a starred member as starred', () => {
