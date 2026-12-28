@@ -85,11 +85,11 @@ export interface ThreadListView {
 }
 
 /**
- * The grouped thread list as of `now`, with at most maxItemsPerGroup rows in
- * each group. The "when I have time" threads are in the shuffle of the hour of
- * shuffledAt.
+ * The grouped thread list as of `now`, with every starred row and at most
+ * maxUnstarredPerGroup others in each group. The "when I have time" threads are
+ * in the shuffle of the hour of shuffledAt.
  */
-export function threadListViewOf(mailbox: Mailbox, now: number, maxItemsPerGroup: number, shuffledAt: number = now): ThreadListView {
+export function threadListViewOf(mailbox: Mailbox, now: number, maxUnstarredPerGroup: number, shuffledAt: number = now): ThreadListView {
 	const hideUntilFor = hideUntilLookup(mailbox.hideUntils);
 	const threads = listedThreads(mailbox.threads, hideUntilFor, now);
 	const groups = groupThreads(
@@ -97,14 +97,14 @@ export function threadListViewOf(mailbox: Mailbox, now: number, maxItemsPerGroup
 		mailbox.bundles,
 		mailbox.groupingRules,
 		hideUntilComparator(hideUntilFor, shuffledAt),
-		maxItemsPerGroup,
+		maxUnstarredPerGroup,
 	);
 	return {groups, listedThreadIds: new Set(threads.map((thread) => thread.threadId))};
 }
 
 /** The groups of threadListViewOf. */
-export function mailboxView(mailbox: Mailbox, now: number, maxItemsPerGroup: number): readonly ThreadGroupDto[] {
-	return threadListViewOf(mailbox, now, maxItemsPerGroup).groups;
+export function mailboxView(mailbox: Mailbox, now: number, maxUnstarredPerGroup: number): readonly ThreadGroupDto[] {
+	return threadListViewOf(mailbox, now, maxUnstarredPerGroup).groups;
 }
 
 /** The threads of the groups' rows, bundle members included, in display order; one in several groups repeats. */
@@ -126,23 +126,24 @@ function withBundleMates(threadIds: ReadonlySet<string>, bundles: readonly Mailb
 
 /**
  * The part of the mailbox worth sending to a client:
- * - the threads in the top itemsPerGroup items of every group as of `now`;
+ * - the threads in every group's starred items and its top unstarredPerGroup
+ *   others, as of `now`;
  * - the threads that start to show, or are raised by the follow-up reminder,
  *   within lookaheadMs;
  * - the bundle-mates of both, so that bundles stay whole.
  *
- * For any maxItemsPerGroup up to itemsPerGroup, mailboxView of the result
- * equals mailboxView of the whole mailbox as of the same `now`.
+ * For any maxUnstarredPerGroup up to unstarredPerGroup, mailboxView of the
+ * result equals mailboxView of the whole mailbox as of the same `now`.
  */
 export function mailboxWindow(
 	mailbox: Mailbox,
 	now: number,
-	{itemsPerGroup, lookaheadMs}: {itemsPerGroup: number; lookaheadMs: number},
+	{unstarredPerGroup, lookaheadMs}: {unstarredPerGroup: number; lookaheadMs: number},
 ): Mailbox {
 	const later = now + lookaheadMs;
 	const hideUntilFor = hideUntilLookup(mailbox.hideUntils);
 
-	const {groups, listedThreadIds: listedNow} = threadListViewOf(mailbox, now, itemsPerGroup);
+	const {groups, listedThreadIds: listedNow} = threadListViewOf(mailbox, now, unstarredPerGroup);
 	const topThreadIds = threadIdsOfGroups(groups);
 	const startingToShow = listedThreads(mailbox.threads, hideUntilFor, later)
 		.map((thread) => thread.threadId)

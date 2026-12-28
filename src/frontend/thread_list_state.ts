@@ -5,10 +5,10 @@
 import {applyActions, type MailboxAction} from '../shared/mailbox_actions.js';
 import {threadListViewOf, type Mailbox, type ThreadListView} from '../shared/mailbox.js';
 
-/** How many rows each group on the main page shows. */
-export const MAX_ITEMS_PER_GROUP = 10;
-/** How far down each group threads are saved for reading offline. */
-export const SAVED_ITEMS_PER_GROUP = 50;
+/** How many rows each group on the main page shows, besides its starred ones. */
+export const MAX_UNSTARRED_PER_GROUP = 10;
+/** How many rows of each group are saved for reading offline, besides its starred ones. */
+export const SAVED_UNSTARRED_PER_GROUP = 50;
 
 /** Logical clock value; only meaningful relative to other Ticks from the same state. */
 export type Tick = number & { readonly __brand: 'Tick' };
@@ -137,11 +137,11 @@ const currentMailboxes = new WeakMap<ThreadListState, Mailbox>();
  * shuffle is that of the hour the mailbox was asked for, so that offline it
  * doesn't move on to threads that were never downloaded.
  */
-export function threadListView(state: ThreadListState, now: number, maxItemsPerGroup: number = MAX_ITEMS_PER_GROUP): ThreadListView {
+export function threadListView(state: ThreadListState, now: number, maxUnstarredPerGroup: number = MAX_UNSTARRED_PER_GROUP): ThreadListView {
 	const mailbox = currentMailbox(state);
 	return mailbox === null
 		? { groups: [], listedThreadIds: new Set() }
-		: threadListViewOf(mailbox, now, maxItemsPerGroup, state.snapshot?.askedAt);
+		: threadListViewOf(mailbox, now, maxUnstarredPerGroup, state.snapshot?.askedAt);
 }
 
 /** Threads whose star change the server has not answered yet. */

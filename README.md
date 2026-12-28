@@ -99,9 +99,9 @@ service worker, which browsers only allow over `https` (or on `localhost`).
 ### Reading offline
 
 The browser saves the mail list, the labels and display settings, and the
-threads near the top of each group (up to 50 rows per group) plus those you
-open, up to about 100 MB. At launch the saved mail shows at once and is then
-updated. Without a connection (no signal, or Tailscale off) you can still read
+threads near the top of each group (its starred rows and up to 50 others) plus
+those you open, up to about 100 MB. At launch the saved mail shows at once and
+is then updated. Without a connection (no signal, or Tailscale off) you can still read
 it and triage it: archive, delete, report spam, label, hide, star, bundle and
 answer follow-up reminders. Replying, summaries, attachments and changing
 settings need a connection.

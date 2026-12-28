@@ -14,7 +14,7 @@ import {
 	initialThreadListState,
 	pendingStarThreadIds,
 	snapshotDiscarded,
-	SAVED_ITEMS_PER_GROUP,
+	SAVED_UNSTARRED_PER_GROUP,
 	snapshotReceived,
 	snapshotRequested,
 	snapshotRestored,
@@ -163,7 +163,7 @@ export function createThreadListStore({ now, render }: {
 			// Without the pending actions, so that one user action costs one
 			// derivation. Threads that are gone are left out by whoever downloads.
 			if (savedList === null || savedList.from !== state.snapshot) {
-				savedList = { from: state.snapshot, threadIds: shownThreadIds(threadListView({ ...state, pending: [] }, now(), SAVED_ITEMS_PER_GROUP)) };
+				savedList = { from: state.snapshot, threadIds: shownThreadIds(threadListView({ ...state, pending: [] }, now(), SAVED_UNSTARRED_PER_GROUP)) };
 			}
 			return savedList.threadIds;
 		},

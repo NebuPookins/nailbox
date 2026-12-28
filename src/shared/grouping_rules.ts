@@ -111,12 +111,18 @@ function showsInUsualGroups(item: ThreadRowItem): boolean {
 	return item.type === 'bundle' ? item.memberThreads.some(threadShowsInUsualGroups) : threadShowsInUsualGroups(item);
 }
 
+/** The starred items, plus the first maxUnstarred of the others, in their original order. */
+function starredAndFirstUnstarred(items: readonly ThreadRowItem[], maxUnstarred: number): ThreadRowItem[] {
+	const keptUnstarred = new Set(items.filter((item) => !item.starred).slice(0, maxUnstarred));
+	return items.filter((item) => item.starred || keptUnstarred.has(item));
+}
+
 export function groupThreads(
 	threads: readonly ThreadSummaryDto[],
 	bundles: readonly BundleDto[] = [],
 	groupingRules: ReadonlyGroupingRulesConfig,
 	hideUntilComparator: (a: ThreadSortInfo, b: ThreadSortInfo) => number,
-	maxItemsPerGroup: number = Infinity,
+	maxUnstarredPerGroup: number = Infinity,
 ): ThreadGroupDto[] {
 	function itemComparator(a: ThreadRowItem, b: ThreadRowItem): number {
 		return hideUntilComparator(sortKeyOf(a), sortKeyOf(b));
@@ -178,8 +184,9 @@ export function groupThreads(
 		}
 
 		// Every group gets its own quota of the most relevant items, so a flood of
-		// mail in one group can't crowd the others out.
-		const mostRelevantItems = groupedItems[group].slice(0, maxItemsPerGroup);
+		// mail in one group can't crowd the others out. Starred items don't count
+		// towards it, so they can't crowd out the rest of their group either.
+		const mostRelevantItems = starredAndFirstUnstarred(groupedItems[group], maxUnstarredPerGroup);
 		const sortedItems = sortType === 'shortest'
 			? mostRelevantItems.sort((a, b) => starredFirst(a, b) || a.totalTimeToReadSeconds - b.totalTimeToReadSeconds)
 			: mostRelevantItems;

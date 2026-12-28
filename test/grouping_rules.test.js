@@ -327,6 +327,8 @@ test('groupThreads places a thread in a rule\'s group once even when rules share
 	assert.deepEqual(groups.map((group) => [group.label, group.items.length]), [['Work', 1]]);
 });
 
+const starredFirstComparator = (a, b) => Number(b.starred) - Number(a.starred) || b.lastUpdated - a.lastUpdated;
+
 test('groupThreads shows starred items in a "Starred" group above every other group, and in their usual groups', () => {
 	const groups = groupThreads(
 		[
@@ -337,7 +339,7 @@ test('groupThreads shows starred items in a "Starred" group above every other gr
 		],
 		[],
 		{rules: [{name: 'Work', priority: 1, sortType: 'mostRecent', conditions: [{type: 'subject', value: 'work'}]}]},
-		(a, b) => Number(b.starred) - Number(a.starred) || b.lastUpdated - a.lastUpdated,
+		starredFirstComparator,
 	);
 
 	assert.deepEqual(groups.map((group) => [group.label, itemIdsOf(group)]), [
@@ -347,8 +349,36 @@ test('groupThreads shows starred items in a "Starred" group above every other gr
 	]);
 });
 
+test('groupThreads limits only the unstarred items of each group', () => {
+	const starred = Array.from({length: 14}, (_, index) => thread({threadId: `starred${index}`, lastUpdated: 100 - index, starred: true}));
+	const plain = Array.from({length: 12}, (_, index) => thread({threadId: `plain${index}`, lastUpdated: 200 - index}));
+
+	const groups = groupThreads([...plain, ...starred], [], {rules: []}, starredFirstComparator, 10);
+
+	const starredIds = starred.map((item) => item.threadId);
+	assert.deepEqual(groups.map((group) => [group.label, itemIdsOf(group)]), [
+		['Starred', starredIds],
+		['Others', [...starredIds, ...plain.slice(0, 10).map((item) => item.threadId)]],
+	]);
+});
+
+test('groupThreads keeps a starred item that sorts below the limit', () => {
+	const groups = groupThreads(
+		[
+			thread({threadId: 'new', lastUpdated: 3}),
+			thread({threadId: 'cut', lastUpdated: 2}),
+			thread({threadId: 'old-starred', lastUpdated: 1, starred: true}),
+		],
+		[],
+		{rules: []},
+		(a, b) => b.lastUpdated - a.lastUpdated,
+		1,
+	);
+
+	assert.deepEqual(itemIdsOf(groups.find((group) => group.label === 'Others')), ['new', 'old-starred']);
+});
+
 test('groupThreads ranks a bundle with a starred member as starred', () => {
-	const starredFirstComparator = (a, b) => Number(b.starred) - Number(a.starred) || b.lastUpdated - a.lastUpdated;
 	const groups = groupThreads(
 		[
 			thread({threadId: 'newest', lastUpdated: 10}),

@@ -83,13 +83,13 @@ function randomMailbox(seed) {
 test('a windowed mailbox is smaller but gives the same view as the whole one', () => {
 	for (let seed = 1; seed <= 60; seed += 1) {
 		const mailbox = randomMailbox(seed);
-		const itemsPerGroup = seed % 2 === 0 ? 10 : 13;
+		const unstarredPerGroup = seed % 2 === 0 ? 10 : 13;
 
-		const window = mailboxWindow(mailbox, NOW, { itemsPerGroup, lookaheadMs: seed % 3 === 0 ? 0 : DAY });
+		const window = mailboxWindow(mailbox, NOW, { unstarredPerGroup, lookaheadMs: seed % 3 === 0 ? 0 : DAY });
 
 		assert.ok(window.threads.length < mailbox.threads.length, `seed ${seed}: nothing was cut`);
 		assert.deepEqual(mailboxView(window, NOW, 10), mailboxView(mailbox, NOW, 10), `seed ${seed}`);
-		assert.deepEqual(mailboxView(window, NOW, itemsPerGroup), mailboxView(mailbox, NOW, itemsPerGroup), `seed ${seed}`);
+		assert.deepEqual(mailboxView(window, NOW, unstarredPerGroup), mailboxView(mailbox, NOW, unstarredPerGroup), `seed ${seed}`);
 	}
 });
 
@@ -116,7 +116,7 @@ test('groups that tie on their first item keep their order when the mailbox is w
 		groupingRules,
 	};
 
-	const window = mailboxWindow(mailbox, NOW, { itemsPerGroup: 10, lookaheadMs: 0 });
+	const window = mailboxWindow(mailbox, NOW, { unstarredPerGroup: 10, lookaheadMs: 0 });
 
 	assert.ok(window.threads.length < mailbox.threads.length);
 	assert.deepEqual(mailboxView(window, NOW, 10), mailboxView(mailbox, NOW, 10));
@@ -132,7 +132,7 @@ function shownIn(mailbox, now, label) {
 	return mailboxView(mailbox, now, 10).find((group) => group.label === label)?.items.map((item) => item.threadId) ?? [];
 }
 
-const WINDOW = { itemsPerGroup: 10, lookaheadMs: 7 * DAY };
+const WINDOW = { unstarredPerGroup: 10, lookaheadMs: 7 * DAY };
 
 test('a snooze expiring within the lookahead shows in the windowed mailbox once it expires', () => {
 	const bill = thread('bill', { subject: 'news', lastUpdated: NOW - 2 * DAY });

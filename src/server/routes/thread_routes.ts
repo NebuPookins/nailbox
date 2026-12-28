@@ -18,10 +18,11 @@ import type {ListedThreadMessageDto, ThreadMessageDto} from '../types/thread.js'
 import type {PersonDto} from '../../shared/types/thread.js';
 
 /**
- * How many items of each group GET /api/mailbox sends: far more than are shown,
- * so the client can fill in rows as the user clears them.
+ * How many items of each group GET /api/mailbox sends, besides its starred
+ * ones: far more than are shown, so the client can fill in rows as the user
+ * clears them.
  */
-const MAILBOX_ITEMS_PER_GROUP = 200;
+const MAILBOX_UNSTARRED_PER_GROUP = 200;
 /** GET /api/mailbox also sends threads that will start to show this soon. */
 const MAILBOX_LOOKAHEAD_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -164,7 +165,7 @@ export default function registerThreadRoutes(app: Application, dependencies: any
 		try {
 			const now = Date.now();
 			const window = mailboxWindow(await readMailbox(), now, {
-				itemsPerGroup: MAILBOX_ITEMS_PER_GROUP,
+				unstarredPerGroup: MAILBOX_UNSTARRED_PER_GROUP,
 				lookaheadMs: MAILBOX_LOOKAHEAD_MS,
 			});
 			res.status(200).type('application/json').send(window);
