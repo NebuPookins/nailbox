@@ -32,6 +32,8 @@ import registerThreadRoutes from './src/server/routes/thread_routes.js';
 import registerBundleRoutes from './src/server/routes/bundle_routes.js';
 import { createThreadUpdatesNotifier } from './src/server/services/thread_updates_notifier.js';
 import { startGmailPoller } from './src/server/services/gmail_poller.js';
+import { startReadTimeRecalculation } from './src/server/services/read_time_recalculation.js';
+import { createReadTimeRecalculationRepository } from './src/server/repositories/read_time_recalculation_repository.js';
 import { createGmailQuotaLimiter, gmailRequestCost } from './src/server/services/gmail_quota_limiter.js';
 import { createGmailSyncer } from './src/server/services/gmail_sync_service.js';
 import { createGmailSyncStateRepository } from './src/server/repositories/gmail_sync_state_repository.js';
@@ -278,6 +280,17 @@ logger.info(util.format("Nailbox is running on %s:%d.", runtimeSettings.bindHost
 		return withBackgroundGmailApi((gmailRequest) => gmailSyncer.sync(gmailRequest));
 	},
 });
+const readTimeRecalculation = startReadTimeRecalculation({
+	listThreadIds: async () => {
+		// Lets the summary scan finish first, so the pass doesn't delay the first page load.
+		await threadRepository.listThreadSummaries();
+		return threadRepository.listThreadIds();
+	},
+	logger,
+	notifyThreadsChanged: (reason: string) => threadUpdatesNotifier.notifyThreadsChanged(reason),
+	recalculateReadTimes: threadService.recalculateReadTimes,
+	stateRepository: createReadTimeRecalculationRepository(),
+});
 
 /*
  * Stop background work and new connections, close WebSockets, then wait for
@@ -287,7 +300,7 @@ logger.info(util.format("Nailbox is running on %s:%d.", runtimeSettings.bindHost
 const shutDown = createShutdownHandler({
 	logger,
 	stopBackgroundWork: async () => {
-		await Promise.all([gmailPoller.stop(), followUpWatcher.stop()]);
+		await Promise.all([gmailPoller.stop(), followUpWatcher.stop(), readTimeRecalculation.stop()]);
 	},
 	closeWebSockets: threadUpdatesNotifier.close,
 	closeServer: () => new Promise<void>((resolve) => server.close(() => resolve())),

@@ -103,18 +103,34 @@ function contentIdOf(cidReference: string): string {
 
 const BLOCK_BREAK_TAGS = ['p', 'div', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'pre', 'ul', 'ol', 'table', 'hr', 'section', 'article', 'header', 'footer', 'address'];
 const LINE_BREAK_TAGS = ['li', 'tr', 'dt', 'dd', 'caption', 'figcaption'];
+// Not needed for the text's structure, but exclusiveFilter only sees allowed tags.
+const FILTERABLE_INLINE_TAGS = ['span', 'td'];
 const BLOCK_BREAK = new RegExp(`</?(?:${BLOCK_BREAK_TAGS.join('|')})(?: [^>]*)?/?>`, 'gi');
 const LINE_BREAK = new RegExp(`</(?:${LINE_BREAK_TAGS.join('|')})>`, 'gi');
 
+/** Characters with no width, which emails repeat after their hidden preview text to pad it. */
+const INVISIBLE_WORD = /(?<!\S)[\u00ad\u034f\u200b-\u200f\u2060\ufeff]+(?!\S)/g;
+
+function isHidden({attribs}: sanitizeHtml.IFrame): boolean {
+	return /(?:^|;)\s*display\s*:\s*none/i.test(attribs['style'] ?? '');
+}
+
+/** Whether the element holds quoted text, such as the conversation below a reply. */
+function isQuote({tag, attribs}: sanitizeHtml.IFrame): boolean {
+	return tag === 'blockquote' || /(?:^|\s)gmail_quote(?:\s|$)/.test(attribs['class'] ?? '');
+}
+
 /**
- * Derives readable plain text from HTML. Paragraph-like elements are separated
+ * Derives readable plain text from HTML, without the elements it hides. Paragraph-like elements are separated
  * by a blank line, other line-level elements and `<br>` by a line break.
+ * Stored reading times depend on this: see READ_TIME_VERSION.
  */
-export function htmlToPlainText(html: string): string {
+export function htmlToPlainText(html: string, {withoutQuotes = false}: {withoutQuotes?: boolean} = {}): string {
 	const structureOnly = sanitizeHtml(html, {
-		allowedTags: [...BLOCK_BREAK_TAGS, ...LINE_BREAK_TAGS, 'br'],
+		allowedTags: [...BLOCK_BREAK_TAGS, ...LINE_BREAK_TAGS, 'br', ...FILTERABLE_INLINE_TAGS],
 		allowedAttributes: {},
 		nonTextTags: [...NON_TEXT_TAGS, 'style'],
+		exclusiveFilter: (frame) => isHidden(frame) || (withoutQuotes && isQuote(frame)),
 	});
 	const withBreaks = structureOnly
 		.replace(/[ \t\r\n\f ]+/g, ' ')
@@ -125,17 +141,18 @@ export function htmlToPlainText(html: string): string {
 	return decode(withBreaks)
 		.replace(/ /g, ' ')
 		.split('\n')
-		.map(line => line.replace(/[ \t]+/g, ' ').trim())
+		.map(line => line.replace(INVISIBLE_WORD, '').replace(/[ \t]+/g, ' ').trim())
 		.join('\n')
 		.replace(/\n{3,}/g, '\n\n')
 		.trim();
 }
 
-/** Counts whitespace-separated words. */
+/** Counts whitespace-separated words, ignoring those with nothing to read, such as a lone dash. Stored reading times depend on this: see READ_TIME_VERSION. */
 export function countWords(text: string): number {
-	return text.split(/\s+/).filter(word => word.length > 0).length;
+	return text.split(/\s+/).filter(word => /[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(word)).length;
 }
 
+/** Stored reading times depend on this: see READ_TIME_VERSION. */
 const READING_WORDS_PER_MINUTE = 200;
 
 export function readTimeSecondsFor(wordCount: number): number {

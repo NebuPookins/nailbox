@@ -422,3 +422,59 @@ test('a delete that lands while the initial scan is reading is not undone by the
 		assert.deepEqual(await listing, []);
 	}, fileioImpl);
 });
+
+test('updateThreadJson writes the updated thread and refreshes its summary', async () => {
+	await withSummaryRepository(async ({ threadRepository }) => {
+		await threadRepository.saveThreadJson(summaryThreadId, summaryThread('Old'));
+		assert.deepEqual(await subjectsOf(threadRepository), ['Old']);
+
+		assert.equal(await threadRepository.updateThreadJson(summaryThreadId, (thread) => ({ ...thread, subject: 'New' })), true);
+
+		assert.equal((await threadRepository.readThreadJson(summaryThreadId)).subject, 'New');
+		assert.deepEqual(await subjectsOf(threadRepository), ['New']);
+		assert.equal(await threadRepository.updateThreadJson(summaryThreadId, (thread) => ({ ...thread })), false);
+	});
+});
+
+test('updateThreadJson does not create a missing thread or bring back a deleted one', async () => {
+	await withSummaryRepository(async ({ threadRepository }) => {
+		const update = (thread) => ({ ...thread, subject: 'New' });
+		assert.equal(await threadRepository.updateThreadJson(summaryThreadId, update), false);
+
+		await threadRepository.saveThreadJson(summaryThreadId, summaryThread('Old'));
+		const [, updated] = await Promise.all([
+			threadRepository.deleteThread(summaryThreadId),
+			threadRepository.updateThreadJson(summaryThreadId, update),
+		]);
+
+		assert.equal(updated, false);
+		assert.deepEqual(await threadRepository.readThreadJson(summaryThreadId), {});
+		assert.deepEqual(await subjectsOf(threadRepository), []);
+	});
+});
+
+test('updateThreadJson leaves an unreadable cached copy alone', async () => {
+	await withSummaryRepository(async ({ threadsDirectory, threadRepository }) => {
+		await writeFile(path.join(threadsDirectory, summaryThreadId), 'not json');
+
+		assert.equal(await threadRepository.updateThreadJson(summaryThreadId, (thread) => ({ ...thread, subject: 'New' })), false);
+	});
+});
+
+test('updateThreadJson does not clobber a newer payload saved at the same time', async () => {
+	await withSummaryRepository(async ({ threadRepository }) => {
+		const newer = { ...summaryThread('Newer'), historyId: '2' };
+		const update = (thread) => ({ ...thread, updated: true });
+		for (const overlap of [
+			() => [threadRepository.updateThreadJson(summaryThreadId, update), threadRepository.saveThreadJson(summaryThreadId, newer)],
+			() => [threadRepository.saveThreadJson(summaryThreadId, newer), threadRepository.updateThreadJson(summaryThreadId, update)],
+		]) {
+			await threadRepository.deleteThread(summaryThreadId);
+			await threadRepository.saveThreadJson(summaryThreadId, summaryThread('Old'));
+
+			await Promise.all(overlap());
+
+			assert.equal((await threadRepository.readThreadJson(summaryThreadId)).subject, 'Newer');
+		}
+	});
+});

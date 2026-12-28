@@ -39,6 +39,64 @@ test('message DTO prefers the text/plain alternative for plainText and counts it
 	assert.equal(dto.wordcount, 4);
 });
 
+test('message DTO uses the HTML text when the text/plain alternative is only a stub', () => {
+	const article = Array.from({length: 500}, (_, i) => `word${i}`).join(' ');
+	const dto = loadRelevantDataFromMessage(message({
+		mimeType: 'multipart/alternative',
+		parts: [
+			{mimeType: 'text/plain', body: {size: 90, data: base64('View this post on the web at https://example.com/p/1\n\nUnsubscribe https://example.com/u')}},
+			{mimeType: 'text/html', body: {size: 5000, data: base64(`<p>${article}</p>`)}},
+		],
+	}));
+	assert.equal(dto.body.plainText, article);
+	assert.equal(dto.wordcount, 500);
+	assert.equal(dto.timeToReadSeconds, 150);
+});
+
+test('message DTO keeps a short text body that comes with a long forwarded HTML message', () => {
+	const dto = loadRelevantDataFromMessage(message({
+		mimeType: 'multipart/mixed',
+		parts: [
+			{mimeType: 'text/plain', body: {size: 3, data: base64('FYI')}},
+			{mimeType: 'message/rfc822', body: {size: 0}, parts: [
+				{mimeType: 'text/html', body: {size: 5000, data: base64(`<p>${'forwarded '.repeat(500)}</p>`)}},
+			]},
+		],
+	}));
+	assert.equal(dto.body.plainText, 'FYI');
+});
+
+test('message DTO keeps a faithful text alternative when the HTML pads its hidden preview text', () => {
+	const text = 'Your order has shipped and will arrive on Tuesday';
+	const padding = '&#847; &zwnj; &nbsp; '.repeat(100);
+	for (const preview of [`<div style="display:none">${text} ${padding}</div>`, `<div>${padding}</div>`]) {
+		const dto = loadRelevantDataFromMessage(message({
+			mimeType: 'multipart/alternative',
+			parts: [
+				{mimeType: 'text/plain', body: {size: 50, data: base64(text)}},
+				{mimeType: 'text/html', body: {size: 3000, data: base64(`${preview}<p>${text}</p>`)}},
+			],
+		}));
+		assert.equal(dto.body.plainText, text);
+		assert.equal(dto.wordcount, 9);
+	}
+});
+
+test('message DTO keeps a short reply whose HTML alone quotes the conversation', () => {
+	const quoted = 'quoted '.repeat(200);
+	for (const quote of [`<blockquote>${quoted}</blockquote>`, `<div class="gmail_quote">${quoted}</div>`]) {
+		const dto = loadRelevantDataFromMessage(message({
+			mimeType: 'multipart/alternative',
+			parts: [
+				{mimeType: 'text/plain', body: {size: 26, data: base64('Thanks, sounds good to me!')}},
+				{mimeType: 'text/html', body: {size: 3000, data: base64(`<div>Thanks, sounds good to me!</div>${quote}`)}},
+			],
+		}));
+		assert.equal(dto.body.plainText, 'Thanks, sounds good to me!');
+		assert.equal(dto.wordcount, 5);
+	}
+});
+
 test('message DTO derives plainText from HTML when there is no text/plain alternative', () => {
 	const dto = loadRelevantDataFromMessage(message({
 		mimeType: 'text/html',

@@ -32,11 +32,11 @@ export function createThreadRepository(dependencies: {
 	const threadPath = (threadId: string): string => `${threadsDirectory}/${threadId}`;
 	// Remembers each cached thread's Gmail historyId so a sync can tell which
 	// threads changed without re-parsing every cached file on every poll. Kept
-	// current by saveThreadJson and deleteThread, the only writers of the cache.
+	// current by writeThread and deleteThreadFile, the only writers of the cache.
 	const historyIds = new Map<string, string | undefined>();
 	// Each cached thread's summary, so listing threads needn't re-parse every
 	// cached file (which holds all message bodies) on every request. Kept
-	// current by saveThreadJson and deleteThreadFile, the only writers of the
+	// current by writeThread and deleteThreadFile, the only writers of the
 	// cache, and filled for the rest by one scan of the directory. Like
 	// historyIds, undefined records "no readable cached copy", so a scan
 	// already in flight can't put a deleted thread back.
@@ -206,6 +206,18 @@ export function createThreadRepository(dependencies: {
 		return validatePersistedThread(threadJson);
 	}
 
+	async function readCachedThreadIfReadable(threadId: string): Promise<PersistedThread | undefined> {
+		try {
+			return await readCachedThread(threadId);
+		} catch (error) {
+			if (isUnreadableCacheError(error)) {
+				logger.warn(`Unreadable cached copy of thread ${threadId}: ${util.inspect(error)}`);
+				return undefined;
+			}
+			throw error;
+		}
+	}
+
 	function saveThreadJson(
 		threadId: string,
 		threadPayload: PersistedThread,
@@ -229,10 +241,30 @@ export function createThreadRepository(dependencies: {
 			if (cachedHistoryId === threadPayload.historyId && await isCachedCopy(threadId, threadPayload)) {
 				return false;
 			}
-			await fileioImpl.saveJsonToFile(threadPayload, threadPath(threadId));
-			historyIds.set(threadId, threadPayload.historyId);
-			recordSummary(threadId, threadPayload);
+			await writeThread(threadId, threadPayload);
 			evictedHistoryIds.delete(threadId);
+			return true;
+		});
+	}
+
+	// Only to be called inside serializeWrite for this thread.
+	async function writeThread(threadId: string, thread: PersistedThread): Promise<void> {
+		await fileioImpl.saveJsonToFile(thread, threadPath(threadId));
+		historyIds.set(threadId, thread.historyId);
+		recordSummary(threadId, thread);
+	}
+
+	function updateThreadJson(threadId: string, update: (thread: PersistedThread) => PersistedThread): Promise<boolean> {
+		return serializeWrite(threadId, async () => {
+			const cached = await readCachedThreadIfReadable(threadId);
+			if (cached === undefined) {
+				return false;
+			}
+			const updated = update(cached);
+			if (util.isDeepStrictEqual(updated, cached)) {
+				return false;
+			}
+			await writeThread(threadId, validatePersistedThread(updated));
 			return true;
 		});
 	}
@@ -240,15 +272,7 @@ export function createThreadRepository(dependencies: {
 	// A cached copy that is unreadable or fails validation doesn't match, so
 	// the save replaces it.
 	async function isCachedCopy(threadId: string, threadPayload: PersistedThread): Promise<boolean> {
-		try {
-			return util.isDeepStrictEqual(await readCachedThread(threadId), threadPayload);
-		} catch (error) {
-			if (isUnreadableCacheError(error)) {
-				logger.warn(`Replacing unreadable cached copy of thread ${threadId}: ${(error as Error).message}`);
-				return false;
-			}
-			throw error;
-		}
+		return util.isDeepStrictEqual(await readCachedThreadIfReadable(threadId), threadPayload);
 	}
 
 	// Treats an unreadable cached copy as having no historyId, so a save
@@ -275,6 +299,7 @@ export function createThreadRepository(dependencies: {
 		readThread,
 		readThreadJson,
 		saveThreadJson,
+		updateThreadJson,
 		waitForPendingWrites: serializeWrite.drain,
 	};
 }

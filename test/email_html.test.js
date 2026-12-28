@@ -110,6 +110,15 @@ test('htmlToPlainText collapses source whitespace within a paragraph', () => {
 	assert.equal(htmlToPlainText('<p>one\n   two\t three</p>'), 'one two three');
 });
 
+test('htmlToPlainText leaves out hidden elements and invisible padding', () => {
+	const html = '<span style="color:red; display: none">Preview</span><table><tr><td style="display:none">x</td><td>Hello&nbsp;there</td></tr></table>&#847; &zwnj; &nbsp;';
+	assert.equal(htmlToPlainText(html), 'Hello there');
+});
+
+test('countWords ignores tokens with nothing to read', () => {
+	assert.equal(countWords('one \u2014 two \u034f \u200c 3 \u{1F44D}'), 4);
+});
+
 test('countWords splits on any whitespace', () => {
 	assert.equal(countWords('one  two\nthree\tfour'), 4);
 	assert.equal(countWords('  \n '), 0);

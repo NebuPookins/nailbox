@@ -127,5 +127,12 @@ export interface ThreadRepository {
 	 * Resolves to whether it was saved.
 	 */
 	saveThreadJson(threadId: string, threadPayload: PersistedThread, options?: {deletionCountAtFetch?: number}): Promise<boolean>;
+	/**
+	 * Replaces the cached copy with update's result, reading and writing it in
+	 * one turn among the thread's other writes. update must not mutate its
+	 * argument. Resolves to whether it was written: false if the thread isn't
+	 * cached, its copy is unreadable, or nothing changed.
+	 */
+	updateThreadJson(threadId: string, update: (thread: PersistedThread) => PersistedThread): Promise<boolean>;
 	waitForPendingWrites(): Promise<number>;
 }

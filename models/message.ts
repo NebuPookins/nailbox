@@ -294,26 +294,28 @@ function selectedBestPart(messagePart: GmailMessagePart, threadId: string): Gmai
 	})();
 })();
 
-function isInlineTextPart(part: GmailMessagePart): boolean {
-	return part.mimeType === 'text/plain' && !part.filename && !part.body.attachmentId;
+type BodyMimeType = 'text/plain' | 'text/html';
+
+function isInlinePartOfType(part: GmailMessagePart, mimeType: BodyMimeType): boolean {
+	return part.mimeType === mimeType && !part.filename && !part.body.attachmentId;
 }
 
 /**
- * The text/plain part that carries the same body as the message's main part,
- * or null if there is none. Only a multipart/alternative offers a choice of
+ * The part of the given type that carries the message's own body, or null if
+ * there is none. Only a multipart/alternative offers a choice of
  * representations; in any other multipart (mixed, related, ...) the first
  * part is the body and the rest are extras such as attachments, forwarded
  * messages or mailing-list footers, so they are never mistaken for it.
  */
-function bodyPlainTextPart(messagePart: GmailMessagePart): GmailMessagePart | null {
+function bodyPartOfType(messagePart: GmailMessagePart, mimeType: BodyMimeType): GmailMessagePart | null {
 	const children = messagePart.parts ?? [];
 	if (children.length === 0) {
-		return isInlineTextPart(messagePart) ? messagePart : null;
+		return isInlinePartOfType(messagePart, mimeType) ? messagePart : null;
 	}
 	if (messagePart.mimeType === 'multipart/alternative') {
-		return children.map(bodyPlainTextPart).find(part => part !== null) ?? null;
+		return children.map(child => bodyPartOfType(child, mimeType)).find(part => part !== null) ?? null;
 	}
-	return bodyPlainTextPart(children[0]);
+	return bodyPartOfType(children[0], mimeType);
 }
 
 function flattenParts(messagePart: GmailMessagePart): GmailMessagePart[] {
@@ -501,7 +503,16 @@ export class Message {
 	 * the sender didn't include one.
 	 */
 	plainTextAlternative(): string | null {
-		const part = bodyPlainTextPart(this._data.payload);
+		const part = bodyPartOfType(this._data.payload, 'text/plain');
+		return part ? decodeBase64(part.body.data) : null;
+	}
+
+	/**
+	 * @return the HTML version of this message's own body, or null if the sender
+	 * didn't include one. Unlike `bestBody`, never an attached or forwarded one.
+	 */
+	htmlAlternative(): string | null {
+		const part = bodyPartOfType(this._data.payload, 'text/html');
 		return part ? decodeBase64(part.body.data) : null;
 	}
 

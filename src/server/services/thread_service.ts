@@ -26,7 +26,7 @@ import {
 	normalizeThreadSummaryFields,
 	validateThreadPayload,
 } from '../validation/contracts.js';
-import type {ListedThreadMessageDto, PersistedMessage, PersistedThread, ThreadMessageDto} from '../types/thread.js';
+import type {ListedThreadMessageDto, PersistedThread, ThreadMessageDto} from '../types/thread.js';
 import type {BundleDto} from '../../shared/types/bundle.js';
 import type {ReadonlyGroupingRulesConfig} from '../../shared/types/grouping_rules.js';
 import type {ThreadSummaryDto, ThreadSummaryFields} from '../../shared/types/thread.js';
@@ -35,6 +35,13 @@ const logger = createLogger({filename: 'src/server/services/thread_service.ts', 
 
 // Without a follow-up repository nothing is tracked: no sent mail is that new.
 const NOTHING_TRACKED = {read: () => emptyFollowUpState(Number.POSITIVE_INFINITY)};
+
+/**
+ * The version of how reading times are counted. Bump it when a change to
+ * withReadTimes, plainTextOf, htmlToPlainText, countWords or readTimeSecondsFor
+ * alters the result, so that the cached threads' stored times are recalculated.
+ */
+export const READ_TIME_VERSION = 1;
 
 export function createThreadService(dependencies: {
 	threadRepository?: any;
@@ -54,6 +61,22 @@ export function createThreadService(dependencies: {
 		lastRefresheds.markRefreshed(threadId).catch((saveError: any) => {
 			logger.error(util.format('Failed to save last refreshed for %s: %s', threadId, util.inspect(saveError)));
 		});
+	}
+
+	/** The thread with each message's reading time (re)computed. Keeps key order, which readHistoryId relies on. */
+	function withReadTimes(thread: PersistedThread): PersistedThread {
+		return {
+			...thread,
+			messages: thread.messages.map((messageData) => ({
+				...messageData,
+				calculatedTimeToReadSeconds: readTimeSecondsFor(countWords(plainTextOf(new MessageClass(messageData)))),
+			})),
+		};
+	}
+
+	/** Brings the cached thread's stored reading times up to date. Resolves to whether any changed. */
+	async function recalculateReadTimes(threadId: string): Promise<boolean> {
+		return repository.updateThreadJson(threadId, withReadTimes);
 	}
 
 	/**
@@ -112,14 +135,7 @@ export function createThreadService(dependencies: {
 			return {status: 200, changed: false};
 		}
 
-		const newThread: PersistedThread = {
-			...threadPayload,
-			messages: threadPayload.messages.map((messageData: PersistedMessage) => ({
-				...messageData,
-				calculatedTimeToReadSeconds: readTimeSecondsFor(countWords(plainTextOf(new MessageClass(messageData)))),
-			})),
-		};
-		const didChange = await repository.saveThreadJson(threadId, newThread, {deletionCountAtFetch});
+		const didChange = await repository.saveThreadJson(threadId, withReadTimes(threadPayload), {deletionCountAtFetch});
 		markRefreshed(lastRefresheds, threadId);
 		return {
 			status: 200,
@@ -247,6 +263,7 @@ export function createThreadService(dependencies: {
 		listRaisedThreadIds,
 		getThreadMessages,
 		loadRelevantDataFromMessage,
+		recalculateReadTimes,
 		saveThreadPayload,
 	};
 }
@@ -255,9 +272,29 @@ function withoutOriginalBody({body: {html, plainText}, ...message}: ThreadMessag
 	return {...message, body: {html, plainText}};
 }
 
-/** `htmlBody` saves re-deriving the message's best body when the caller already has it. */
+/**
+ * How many times more words the HTML must have than the text/plain alternative
+ * for the latter to count as a stub. Well above 1, as HTML normally has some
+ * words that a faithful alternative lacks (image captions, footers).
+ */
+const STUB_WORD_RATIO = 3;
+
+/**
+ * The message as plain text: the sender's own text/plain alternative, unless
+ * that is only a stub (e.g. Substack's "View this post on the web at …"), in
+ * which case the text comes from the HTML. Quotes don't count towards that, as
+ * a reply's alternative may just leave out the conversation the HTML quotes.
+ * `htmlBody` saves re-deriving the message's best body when the caller already has it.
+ */
 function plainTextOf(objMessage: any, htmlBody?: string): string {
-	return objMessage.plainTextAlternative() ?? htmlToPlainText(htmlBody ?? objMessage.bestBody());
+	const alternative: string | null = objMessage.plainTextAlternative();
+	if (alternative === null) {
+		return htmlToPlainText(htmlBody ?? objMessage.bestBody());
+	}
+	const html: string = objMessage.htmlAlternative() ?? '';
+	const ownHtmlWords = countWords(htmlToPlainText(html, {withoutQuotes: true}));
+	const isStub = ownHtmlWords > STUB_WORD_RATIO * countWords(alternative);
+	return isStub ? htmlToPlainText(html) : alternative;
 }
 
 /** The URL serving the inline attachment that a `cid:` reference in the given message points at. */

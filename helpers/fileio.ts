@@ -30,7 +30,8 @@ export async function readJsonFromFile(filePath: string): Promise<unknown> {
  * the file at the specified path. If the file does not exist, {} is returned.
  */
 export async function readJsonFromOptionalFile(filePath: string): Promise<unknown> {
-	logger.info(`Reading optional JSON from ${filePath}.`);
+	// Not info: a pass over every cached thread would bury the rest of the log.
+	logger.debug(`Reading optional JSON from ${filePath}.`);
 	try {
 		return await readJsonFromFile(filePath);
 	} catch (error) {
