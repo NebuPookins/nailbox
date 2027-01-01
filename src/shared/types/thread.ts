@@ -53,7 +53,7 @@ export interface BundleSummaryDto {
 	recentMessageReadTimeSeconds: number;
 	/** Whether any member is awaiting a reply, which shows the whole bundle in "Awaiting reply". */
 	awaitingReply: boolean;
-	/** Whether any member is starred, which shows the whole bundle in "Starred". */
+	/** Whether any member is starred; one that isn't "when I have time" also shows the whole bundle in "Starred". */
 	starred: boolean;
 }
 

@@ -111,6 +111,17 @@ function showsInUsualGroups(item: ThreadRowItem): boolean {
 	return item.type === 'bundle' ? item.memberThreads.some(threadShowsInUsualGroups) : threadShowsInUsualGroups(item);
 }
 
+/**
+ * Whether the item belongs in "Starred": it is a starred thread that isn't
+ * "when I have time", or a bundle with such a member. A bundle is judged by its
+ * members, as one deferred member can rank above an old starred one that never
+ * was, and so make the whole bundle "when I have time".
+ */
+function showsInStarredGroup(item: ThreadRowItem): boolean {
+	const members = item.type === 'bundle' ? item.memberThreads : [item];
+	return members.some((thread) => thread.starred && thread.visibility !== 'when-i-have-time');
+}
+
 /** The starred items, then the first maxUnstarred of the others, each in their original order. */
 function starredThenFirstUnstarred(items: readonly ThreadRowItem[], maxUnstarred: number): ThreadRowItem[] {
 	return [...items.filter((item) => item.starred), ...items.filter((item) => !item.starred).slice(0, maxUnstarred)];
@@ -166,7 +177,7 @@ export function groupThreads(
 	allItems.forEach((item) => {
 		const matchedRuleNames = groupingRules.rules.filter((rule) => itemMatchesRule(item, rule)).map((rule) => rule.name);
 		const usualLabels = showsInUsualGroups(item)
-			? [...(item.starred ? [STARRED_GROUP] : []), ...groupLabelsFor(item.visibility === 'when-i-have-time', matchedRuleNames)]
+			? [...(showsInStarredGroup(item) ? [STARRED_GROUP] : []), ...groupLabelsFor(item.visibility === 'when-i-have-time', matchedRuleNames)]
 			: [];
 		// A rule may share a name with "Starred" or "Awaiting reply"; list the item there once.
 		new Set([...usualLabels, ...(item.awaitingReply ? [AWAITING_REPLY_GROUP] : [])]).forEach((key) => {

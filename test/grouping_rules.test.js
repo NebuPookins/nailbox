@@ -425,7 +425,7 @@ test('groupThreads lists a starred bundle in the "Starred" group', () => {
 	assert.deepEqual(groups.map((group) => [group.label, itemIdsOf(group)]), [['Starred', ['bundle']], ['Others', ['bundle']]]);
 });
 
-test('groupThreads shows a starred "when I have time" thread in "Starred" and at the top of its "When I Have Time" group', () => {
+test('groupThreads shows a starred "when I have time" thread at the top of its "When I Have Time" group, not in "Starred"', () => {
 	const comparator = (a, b) => Number(b.starred) - Number(a.starred);
 	const groups = groupThreads(
 		[
@@ -438,8 +438,40 @@ test('groupThreads shows a starred "when I have time" thread in "Starred" and at
 	);
 
 	assert.deepEqual(groups.map((group) => [group.label, itemIdsOf(group)]), [
-		['Starred', ['deferred-starred']],
 		['Others - When I Have Time', ['deferred-starred', 'deferred']],
+	]);
+});
+
+test('groupThreads lists a bundle in "Starred" for a starred member that is not "when I have time", even if the bundle is', () => {
+	const groups = groupThreads(
+		[
+			thread({threadId: 'old-starred', visibility: 'stale', starred: true}),
+			thread({threadId: 'deferred', visibility: 'when-i-have-time'}),
+		],
+		[{bundleId: 'bundle', threadIds: ['old-starred', 'deferred']}],
+		{rules: []},
+		() => 0,
+	);
+
+	assert.deepEqual(groups.map((group) => [group.label, itemIdsOf(group)]), [
+		['Starred', ['bundle']],
+		['Others - When I Have Time', ['bundle']],
+	]);
+});
+
+test('groupThreads keeps a bundle whose only starred member is "when I have time" out of "Starred"', () => {
+	const groups = groupThreads(
+		[
+			thread({threadId: 'deferred-starred', visibility: 'when-i-have-time', starred: true}),
+			thread({threadId: 'old', visibility: 'stale'}),
+		],
+		[{bundleId: 'bundle', threadIds: ['deferred-starred', 'old']}],
+		{rules: []},
+		() => 0,
+	);
+
+	assert.deepEqual(groups.map((group) => [group.label, itemIdsOf(group)]), [
+		['Others - When I Have Time', ['bundle']],
 	]);
 });
 

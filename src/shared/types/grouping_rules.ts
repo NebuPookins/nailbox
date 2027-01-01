@@ -32,7 +32,7 @@ export interface ReadonlyGroupingRulesConfig {
 
 export const WHEN_I_HAVE_TIME_SUFFIX = ' - When I Have Time';
 
-/** The group every starred item is also shown in, above all other groups. */
+/** The group starred items, other than "when I have time" ones, are also shown in, above all other groups. */
 export const STARRED_GROUP = 'Starred';
 
 /** The group raised follow-up reminders are shown in, between "Others" and the rules' groups. */
